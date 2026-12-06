@@ -1184,6 +1184,10 @@
         const submitBtn = document.getElementById("submitBtn");
         const notification = document.getElementById("notification");
 
+        // Public form key. It is visible in the page source, so it is not a
+        // secret; it only tags submissions that came from this form.
+        const CFR_FORM_KEY = "cfr-form-2026-7c41ab9e";
+
         // === NOTIFICATION FUNCTION ===
         function showNotification(message, isSuccess) {
           if (!notification) return;
@@ -1291,7 +1295,7 @@
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                "X-API-KEY": "super-secret-key-123",
+                "X-Form-Key": CFR_FORM_KEY,
               },
               body: JSON.stringify({
                 name: document.getElementById("name")?.value.trim() || "",
@@ -1299,6 +1303,7 @@
                 email: document.getElementById("email")?.value.trim() || "",
                 issue: subject ? `${subject}: ${message}` : message,
                 formType: "contact",
+                website: honeypot.value,
               }),
             });
           } catch (error) {
@@ -1308,6 +1313,18 @@
 
         // === CONTACT FORM ===
         const contactForm = document.getElementById("contactForm");
+
+        // Hidden field that only bots fill in. Real visitors never see it.
+        const honeypot = document.createElement("input");
+        honeypot.type = "text";
+        honeypot.name = "website";
+        honeypot.id = "cfr-honeypot";
+        honeypot.tabIndex = -1;
+        honeypot.autocomplete = "off";
+        honeypot.setAttribute("aria-hidden", "true");
+        honeypot.style.cssText =
+          "position:absolute;left:-9999px;top:auto;width:1px;height:1px;opacity:0;pointer-events:none;";
+        contactForm?.appendChild(honeypot);
         contactForm?.addEventListener("submit", function (e) {
           e.preventDefault();
 

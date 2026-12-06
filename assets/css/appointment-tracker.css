@@ -1334,3 +1334,130 @@
     border-radius: 10px;
     box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
 }
+
+/* ============ Follow-up (uncontacted leads) ============ */
+.followup-nav-badge {
+    margin-left: auto;
+    background: var(--dark-danger);
+    color: #fff;
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.6;
+}
+
+.followup-intro {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+    flex-wrap: wrap;
+    margin-bottom: 25px;
+}
+
+.followup-intro h2 {
+    margin: 0 0 8px;
+    font-size: 1.35rem;
+    color: var(--white);
+}
+
+.followup-intro p {
+    margin: 0;
+    max-width: 720px;
+    color: var(--dark-gray);
+    line-height: 1.6;
+}
+
+.followup-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin-bottom: 20px;
+}
+
+.followup-stat {
+    cursor: default;
+}
+
+.followup-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 15px;
+    flex-wrap: wrap;
+    margin-bottom: 15px;
+}
+
+.followup-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--dark-text);
+    font-size: 0.92rem;
+    cursor: pointer;
+}
+
+.followup-filter {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--dark-gray);
+    font-size: 0.92rem;
+}
+
+.followup-filter .form-control {
+    width: auto;
+    min-width: 220px;
+    padding: 8px 12px;
+}
+
+.wait-pill {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.wait-green {
+    background: rgba(16, 185, 129, 0.15);
+    color: #6ee7b7;
+}
+
+.wait-amber {
+    background: rgba(245, 158, 11, 0.15);
+    color: #fcd34d;
+}
+
+.wait-red {
+    background: rgba(239, 68, 68, 0.15);
+    color: #fca5a5;
+}
+
+.fu-contact {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.88rem;
+}
+
+.fu-contact a {
+    color: var(--dark-accent);
+    text-decoration: none;
+}
+
+.fu-contact a:hover {
+    text-decoration: underline;
+}
+
+.fu-issue {
+    max-width: 320px;
+    color: var(--dark-gray);
+    font-size: 0.88rem;
+}
+
+@media (max-width: 900px) {
+    .followup-stats {
+        grid-template-columns: 1fr;
+    }
+}

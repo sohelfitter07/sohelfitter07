@@ -1785,6 +1785,9 @@ function showValidationError(field, message) {
                 renderAppointmentsChart();
             });
             break;
+            case "followup":
+                loadFollowUps();
+                break;
             case "appointments":
                 fetchAppointments();
                 break;
@@ -1823,6 +1826,7 @@ function showValidationError(field, message) {
                     // Show logged-in user's email
                     document.getElementById("user-name").textContent = user.email;
                     fetchAppointments();
+                    loadFollowUps({ silent: true }); // keeps the sidebar badge current
                 }
             });
             
@@ -1997,6 +2001,192 @@ function appointmentMatchesSearch(appointment, query) {
         console.error("❌ Error in fetchAppointments:", error);
         showToast("Failed to load appointments", true);
     }
+}
+
+// ================ FOLLOW-UP: LEADS WAITING FOR FIRST CONTACT ================
+// These are website enquiries that have not moved past "New Lead" /
+// "Quote Requested". They are the ones that used to disappear in Gmail.
+const FOLLOW_UP_STALE_HOURS = 48;
+const FOLLOW_UP_WEEK_HOURS = 24 * 7;
+const FOLLOW_UP_STATUSES = ["New Lead", "Quote Requested"];
+let followUpLeads = [];
+
+function escapeLeadHtml(value) {
+    return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+    }[character]));
+}
+
+function leadCreatedDate(data) {
+    const candidate = data.createdAt || data.date;
+
+    if (!candidate) return null;
+    if (typeof candidate.toDate === "function") return candidate.toDate();
+
+    const parsed = new Date(candidate);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function hoursSince(date) {
+    return Math.max(0, (Date.now() - date.getTime()) / 3600000);
+}
+
+function waitingLabel(hours) {
+    const days = Math.floor(hours / 24);
+
+    if (days < 1) return "Under 1 day";
+    return `${days} day${days === 1 ? "" : "s"}`;
+}
+
+async function loadFollowUps({ silent = false } = {}) {
+    const tbody = document.getElementById("followup-body");
+    if (!tbody) return;
+
+    if (!silent) {
+        tbody.innerHTML =
+            '<tr><td colspan="7" style="text-align:center;padding:30px;">' +
+            '<i class="fas fa-spinner fa-spin"></i> Loading follow-ups...</td></tr>';
+    }
+
+    try {
+        const snapshot = await getDocs(
+            query(appointmentsCollection, where("status", "in", FOLLOW_UP_STATUSES))
+        );
+
+        followUpLeads = snapshot.docs
+            .map((docSnap) => {
+                const data = docSnap.data();
+                return { id: docSnap.id, ...data, createdDate: leadCreatedDate(data) };
+            })
+            .filter((lead) => lead.createdDate)
+            .sort((a, b) => a.createdDate - b.createdDate);
+
+        renderFollowUps();
+    } catch (error) {
+        console.error("Error loading follow-ups:", error);
+
+        if (!silent) {
+            tbody.innerHTML =
+                '<tr><td colspan="7" style="text-align:center;padding:30px;color:#fca5a5;">' +
+                'Could not load follow-ups. Check your connection then press Refresh.</td></tr>';
+        }
+    }
+}
+
+function renderFollowUps() {
+    const tbody = document.getElementById("followup-body");
+    if (!tbody) return;
+
+    const filter = document.getElementById("fu-status-filter")?.value || "all";
+    const showAll = !!document.getElementById("fu-show-all")?.checked;
+
+    const withAge = followUpLeads.map((lead) => ({
+        ...lead,
+        hours: hoursSince(lead.createdDate)
+    }));
+
+    const stale = withAge.filter((lead) => lead.hours >= FOLLOW_UP_STALE_HOURS);
+    const week = withAge.filter((lead) => lead.hours >= FOLLOW_UP_WEEK_HOURS);
+
+    const setText = (id, value) => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = value;
+    };
+
+    setText("fu-stale-count", stale.length);
+    setText("fu-week-count", week.length);
+    setText("fu-total-count", withAge.length);
+    setText("fu-stale-text", stale.length === 0 ? "Nothing overdue" : "Need a call today");
+    setText("fu-week-text", week.length === 0 ? "None this old" : "Escalate these first");
+    setText("fu-total-text", withAge.length === 0 ? "Inbox clear" : "Still open");
+
+    const badge = document.getElementById("followup-nav-badge");
+    if (badge) {
+        badge.textContent = String(stale.length);
+        badge.hidden = stale.length === 0;
+    }
+
+    const visible = withAge
+        .filter((lead) => filter === "all" || lead.status === filter)
+        .filter((lead) => showAll || lead.hours >= FOLLOW_UP_STALE_HOURS);
+
+    if (visible.length === 0) {
+        tbody.innerHTML =
+            '<tr><td colspan="7" style="text-align:center;padding:30px;">' +
+            'No leads waiting. Everything has been followed up.</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = "";
+
+    visible.forEach((lead) => {
+        const received = lead.createdDate.toLocaleString("en-CA", {
+            year: "numeric",
+            month: "short",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit"
+        });
+
+        const tone =
+            lead.hours >= FOLLOW_UP_WEEK_HOURS
+                ? "wait-red"
+                : lead.hours >= FOLLOW_UP_STALE_HOURS
+                    ? "wait-amber"
+                    : "wait-green";
+
+        const digits = String(lead.phone || "").replace(/[^\d+]/g, "");
+        const issue = String(lead.issue || "").trim();
+        const shortIssue = issue.length > 90 ? `${issue.slice(0, 90)}...` : issue;
+
+        const row = document.createElement("tr");
+        row.innerHTML = `
+            <td>
+                ${escapeLeadHtml(lead.customer || "Unnamed")}
+                <br><small style="color:var(--dark-gray)">${escapeLeadHtml(lead.status || "")}</small>
+            </td>
+            <td class="fu-contact">
+                ${digits
+                    ? `<a href="tel:${escapeLeadHtml(digits)}">${escapeLeadHtml(lead.phone)}</a>`
+                    : "<span>No phone</span>"}
+                ${lead.email
+                    ? `<a href="mailto:${escapeLeadHtml(lead.email)}">${escapeLeadHtml(lead.email)}</a>`
+                    : ""}
+            </td>
+            <td>${escapeLeadHtml(lead.equipment || "—")}</td>
+            <td class="fu-issue" title="${escapeLeadHtml(issue)}">${escapeLeadHtml(shortIssue || "—")}</td>
+            <td>${escapeLeadHtml(received)}</td>
+            <td><span class="wait-pill ${tone}">${escapeLeadHtml(waitingLabel(lead.hours))}</span></td>
+            <td>
+                <button class="btn secondary followup-open" data-id="${escapeLeadHtml(lead.id)}" style="padding:8px 14px;">
+                    Open
+                </button>
+            </td>
+        `;
+
+        tbody.appendChild(row);
+    });
+
+    tbody.querySelectorAll(".followup-open").forEach((button) => {
+        button.addEventListener("click", () => openFollowUpLead(button.dataset.id));
+    });
+}
+
+function openFollowUpLead(id) {
+    const lead = followUpLeads.find((item) => item.id === id);
+    if (!lead) return;
+
+    // The edit window reads from the main appointments array, which only holds
+    // the last 100 records, so make sure this lead is in it.
+    if (!appointments.some((item) => item.id === id)) {
+        appointments.push({ ...lead, dateObj: lead.createdDate || new Date() });
+    }
+
+    openEditModal(id);
 }
 
 
@@ -3198,7 +3388,7 @@ async function saveAppointment() {
         console.log("No appointments to display."); 
         tbody.innerHTML = `
             <tr>
-                <td colspan="10" style="text-align: center; padding: 30px;">
+                <td colspan="11" style="text-align: center; padding: 30px;">
                     No appointments found
                 </td>
             </tr>
@@ -3245,6 +3435,25 @@ async function saveAppointment() {
         const row = document.createElement("tr");
         const reminderIcon = app.reminderEnabled ? "🕒" : "";
         const isEdited = !!(app.editedEmailBody || app.editedSmsBody);
+
+        // "Days waiting" tracks how long an uncontacted enquiry has sat there.
+        const waitCreated = leadCreatedDate(app);
+        const isWaitingLead =
+            app.status === "New Lead" || app.status === "Quote Requested";
+        const waitHours =
+            isWaitingLead && waitCreated ? hoursSince(waitCreated) : null;
+        const waitTone =
+            waitHours === null
+                ? ""
+                : waitHours >= FOLLOW_UP_WEEK_HOURS
+                    ? "wait-red"
+                    : waitHours >= FOLLOW_UP_STALE_HOURS
+                        ? "wait-amber"
+                        : "wait-green";
+        const waitCell =
+            waitHours === null
+                ? '<span style="color:var(--dark-gray)">—</span>'
+                : `<span class="wait-pill ${waitTone}">${waitingLabel(waitHours)}</span>`;
         // FIXED: Add unique address to each row
         const encodedAddress = app.houseAddress ? encodeURIComponent(app.houseAddress) : '';
         // ADDED: Directions button column
@@ -3253,6 +3462,7 @@ async function saveAppointment() {
             <td>${app.customer}</td>
             <td>${app.equipment || ""}</td>
             <td>${formatTimestamp(app.dateObj)}</td>
+            <td>${waitCell}</td>
             <td>
                 <span class="status-badge ${statusInfo.class}" title="${statusInfo.text}">
                     ${statusInfo.icon || ""} ${statusInfo.text}
@@ -4683,6 +4893,14 @@ document.querySelectorAll('[data-view]').forEach(link => {
     activateView(view);
   });
 });
+
+                // Follow-up view controls
+                document.getElementById("refresh-followups")?.addEventListener("click", () => {
+                    loadFollowUps();
+                });
+                ["fu-show-all", "fu-status-filter"].forEach((id) => {
+                    document.getElementById(id)?.addEventListener("change", renderFollowUps);
+                });
                 // Top tab navigation
                 document.querySelectorAll(".tab").forEach(tab => {
                     tab.addEventListener("click", () => {

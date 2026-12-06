@@ -2130,6 +2130,10 @@
       document.addEventListener("DOMContentLoaded", function () {
         // Initialize EmailJS
         emailjs.init("Y3qHd9eGkrVsfM-Fs");
+
+        // Public form key. It is visible in the page source, so it is not a
+        // secret; it only tags submissions that came from this form.
+        const CFR_FORM_KEY = "cfr-form-2026-7c41ab9e";
         
         // Constants
         const whatsappPhone = "13653662162";
@@ -2151,6 +2155,18 @@
     
         // Save original button HTML for reset
         const originalButtonHTML = submitButton.innerHTML;
+
+        // Hidden field that only bots fill in. Real visitors never see it.
+        const honeypot = document.createElement("input");
+        honeypot.type = "text";
+        honeypot.name = "website";
+        honeypot.id = "cfr-honeypot";
+        honeypot.tabIndex = -1;
+        honeypot.autocomplete = "off";
+        honeypot.setAttribute("aria-hidden", "true");
+        honeypot.style.cssText =
+          "position:absolute;left:-9999px;top:auto;width:1px;height:1px;opacity:0;pointer-events:none;";
+        quoteForm.appendChild(honeypot);
     
         // ========== RECOMMENDATION #1: PHONE NUMBER FORMATTING ==========
         const phoneInput = document.getElementById("contactNumber");
@@ -2694,7 +2710,7 @@
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                "X-API-KEY": "super-secret-key-123",
+                "X-Form-Key": CFR_FORM_KEY,
               },
               body: JSON.stringify({
                 name,
@@ -2704,6 +2720,7 @@
                 equipment,
                 issue: document.getElementById("description").value.trim(),
                 formType: "quote",
+                website: honeypot.value,
               }),
             });
           } catch (error) {

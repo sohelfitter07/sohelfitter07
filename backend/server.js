@@ -5,20 +5,66 @@ require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 const crypto = require("crypto");
 const express = require("express");
 const cors = require("cors");
+const rateLimit = require("express-rate-limit");
 const admin = require("firebase-admin");
 const gmailService = require("./services/gmailService");
 const { parseEmailLead } = require("./services/leadEmailParser");
 const app = express();
 const port = process.env.PORT || 3001;
 const EMAIL_API_KEY =
-  process.env.API_KEY || process.env.EMAIL_API_KEY || "super-secret-key-123";
+  process.env.API_KEY || process.env.EMAIL_API_KEY || "";
+
+if (!EMAIL_API_KEY) {
+  console.error(
+    "[SECURITY] API_KEY/EMAIL_API_KEY is missing. Admin email endpoints will reject every request until it is set in Render."
+  );
+}
 
 function requireEmailApiKey(req, res, next) {
-  if (req.get("X-API-KEY") !== EMAIL_API_KEY) {
-    return res.status(401).json({ success: false, error: "Unauthorized" });
+  if (!EMAIL_API_KEY) {
+    return res.status(503).json({
+      success: false,
+      error: "Admin API is not configured.",
+    });
   }
 
-  next();
+  const provided = req.get("X-API-KEY");
+
+  if (typeof provided === "string" && safeEqual(provided, EMAIL_API_KEY)) {
+    return next();
+  }
+
+  return res.status(401).json({ success: false, error: "Unauthorized" });
+}
+
+// Public website form key. It ships in the page source, so it is not a real
+// secret: it only tags submissions that came from the CFR pages. The real
+// protection is the origin check, the rate limit, and field validation.
+// Render must define CFR_FORM_KEY, otherwise this endpoint refuses all
+// requests (fail closed) instead of falling back to a published key.
+const FORM_KEY = (process.env.CFR_FORM_KEY || "").trim();
+
+if (!FORM_KEY) {
+  console.error(
+    "[SECURITY] CFR_FORM_KEY is missing. /api/quote-request will reject every request until it is set in Render."
+  );
+}
+
+function requireFormKey(req, res, next) {
+  if (!FORM_KEY) {
+    return res.status(503).json({
+      success: false,
+      error: "Form endpoint is not configured.",
+    });
+  }
+
+  const provided = req.get("X-Form-Key");
+
+  if (typeof provided === "string" && safeEqual(provided, FORM_KEY)) {
+    return next();
+  }
+
+  return res.status(401).json({ success: false, error: "Unauthorized" });
 }
 
 let firestore = null;
@@ -584,17 +630,113 @@ const allowedOrigins = [
 app.use(
   cors({
     origin: function (origin, callback) {
-      if (!origin || allowedOrigins.includes(origin)) {
-        callback(null, true);
-      } else {
-        callback(new Error("Not allowed by CORS: " + origin));
-      }
+      // No Origin header means a server-to-server call (or curl). A browser
+      // origin that is not on the list simply gets no CORS headers; the form
+      // endpoint then rejects it with 403 in requireFormOrigin.
+      callback(null, !origin || allowedOrigins.includes(origin));
     },
   })
 );
 
 // ✅ Enable JSON body parsing (needed for log requests)
 app.use(express.json());
+
+// Render terminates HTTPS in front of the app, so req.ip needs the forwarded
+// address to rate-limit the real visitor instead of the proxy.
+app.set("trust proxy", 1);
+
+// ================ PUBLIC FORM PROTECTION ================
+// Only the public website may call the lead endpoint from a browser.
+const FORM_ORIGINS = new Set([
+  "https://canadianfitnessrepair.com",
+  "https://www.canadianfitnessrepair.com",
+]);
+
+// Browser requests always carry an Origin header. Server-to-server calls
+// (the Gmail webhook, curl, health checks) do not, so they pass through.
+function requireFormOrigin(req, res, next) {
+  const origin = req.get("origin");
+
+  if (!origin || FORM_ORIGINS.has(origin)) {
+    return next();
+  }
+
+  return res.status(403).json({ success: false, error: "Origin not allowed" });
+}
+
+// 10 submissions per IP per 10 minutes. Real traffic is about 5 a day.
+const formRateLimit = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: "Too many requests. Please try again later.",
+  },
+});
+
+const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
+const ALLOWED_LEAD_FIELDS = new Set([
+  "name",
+  "phone",
+  "email",
+  "address",
+  "equipment",
+  "issue",
+  "message", // older forms may still send this instead of issue
+  "formType",
+  "website", // honeypot field added by the forms
+]);
+
+function cleanLeadText(value, maxLength) {
+  return String(value ?? "")
+    .replace(CONTROL_CHARACTERS, "")
+    .trim()
+    .slice(0, maxLength);
+}
+
+// Returns { value } when the payload is usable, or { error } for a reply.
+function validateLeadPayload(body = {}) {
+  const unknownFields = Object.keys(body).filter(
+    (field) => !ALLOWED_LEAD_FIELDS.has(field)
+  );
+
+  if (unknownFields.length > 0) {
+    return { error: `Unknown field: ${unknownFields[0]}` };
+  }
+
+  const name = cleanLeadText(body.name, 120);
+  const phone = cleanLeadText(body.phone, 40);
+  const email = cleanLeadText(body.email, 254);
+  const address = cleanLeadText(body.address, 300);
+  const equipment = cleanLeadText(body.equipment, 300);
+  const issue = cleanLeadText(body.issue || body.message, 5000);
+  const formType = body.formType === "contact" ? "contact" : "quote";
+
+  const phoneDigits = phone.replace(/\D/g, "").length;
+
+  if (name.length < 2) {
+    return { error: "Please provide a name." };
+  }
+
+  if (phoneDigits < 7 || phoneDigits > 15) {
+    return { error: "Please provide a valid phone number." };
+  }
+
+  if (
+    email.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)
+  ) {
+    return { error: "Please provide a valid email address." };
+  }
+
+  return {
+    value: { name, phone, email, address, equipment, issue, formType },
+  };
+}
+
 
 // ✅ Canadian carrier email-to-SMS gateways
 const carrierGateways = {
@@ -663,57 +805,72 @@ app.post("/api/send-email", requireEmailApiKey, async (req, res) => {
 });
 
 // ✅ Quote / contact form lead endpoint
-app.post("/api/quote-request", requireEmailApiKey, async (req, res) => {
-  const { name, phone, email, address, equipment, issue, message, formType } =
-    req.body || {};
+app.post(
+  "/api/quote-request",
+  requireFormOrigin,
+  formRateLimit,
+  requireFormKey,
+  async (req, res) => {
+    const body = req.body || {};
 
-  if (!name || !phone || !email) {
-    return res.status(400).json({
-      success: false,
-      error: "Missing required fields: name, phone, email",
-    });
+    // Hidden field on the website forms. People never see it, so any value
+    // means a bot filled it in. Pretend it worked so the bot does not retry.
+    if (typeof body.website === "string" && body.website.trim() !== "") {
+      console.log("[🛑 SPAM] Honeypot field was filled; lead discarded.");
+      return res.status(200).json({ success: true });
+    }
+
+    const validation = validateLeadPayload(body);
+
+    if (validation.error) {
+      return res.status(400).json({
+        success: false,
+        error: validation.error,
+      });
+    }
+
+    const { name, phone, email, address, equipment, issue, formType } =
+      validation.value;
+    const isContact = formType === "contact";
+
+    try {
+      const db = getFirestore();
+
+      const docRef = await db.collection("appointments").add({
+        customer: name,
+        phone,
+        email,
+        carrier: "",
+        equipment,
+        houseAddress: address,
+        distanceFromShopKm: 0,
+        date: new Date(),
+        basePrice: 0,
+        price: 0,
+        taxRate: 0.13,
+        issue,
+        status: isContact ? "New Lead" : "Quote Requested",
+        repair_notes: "",
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        createdBy: "website",
+        confirmationSent: false,
+        confirmationSentAt: null,
+        lastStatusSent: "",
+        lastAttemptStatus: "",
+        reminderEnabled: false,
+        needsResend: false,
+      });
+
+      console.log(
+        `[📥 ${isContact ? "CONTACT" : "QUOTE"} LEAD] ${name} (${phone}) -> appointments/${docRef.id}`
+      );
+      res.status(200).json({ success: true, id: docRef.id });
+    } catch (error) {
+      console.error("Quote request creation error:", error);
+      res.status(500).json({ success: false, error: "Failed to create lead" });
+    }
   }
-
-  const isContact = formType === "contact";
-  const trimmed = (value) => (value ? String(value).trim() : "");
-
-  try {
-    const db = getFirestore();
-
-    const docRef = await db.collection("appointments").add({
-      customer: trimmed(name),
-      phone: trimmed(phone),
-      email: trimmed(email),
-      carrier: "",
-      equipment: trimmed(equipment),
-      houseAddress: trimmed(address),
-      distanceFromShopKm: 0,
-      date: new Date(),
-      basePrice: 0,
-      price: 0,
-      taxRate: 0.13,
-      issue: trimmed(issue || message),
-      status: isContact ? "New Lead" : "Quote Requested",
-      repair_notes: "",
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      createdBy: "website",
-      confirmationSent: false,
-      confirmationSentAt: null,
-      lastStatusSent: "",
-      lastAttemptStatus: "",
-      reminderEnabled: false,
-      needsResend: false,
-    });
-
-    console.log(
-      `[📥 ${isContact ? "CONTACT" : "QUOTE"} LEAD] ${trimmed(name)} (${trimmed(phone)}) -> appointments/${docRef.id}`
-    );
-    res.status(200).json({ success: true, id: docRef.id });
-  } catch (error) {
-    console.error("Quote request creation error:", error);
-    res.status(500).json({ success: false, error: "Failed to create lead" });
-  }
-});
+);
 
 // ✅ SMS notification endpoint (using email-to-SMS)
 app.post("/api/send-sms", async (req, res) => {
