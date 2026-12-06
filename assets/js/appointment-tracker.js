@@ -111,6 +111,20 @@ const customers = [
     let originalSMS = "";
     let statusFilter = "All"; // Default filter
     const CACHE_DURATION = 5 * 60 * 1000; // 5 minutes
+
+    // Firestore dates arrive as Timestamp objects for leads written by the
+    // website, but as ISO strings for imported rows. Treat both the same so
+    // one legacy row cannot make the whole list fail to render.
+    function toDateSafe(value) {
+        if (!value) return null;
+
+        if (typeof value.toDate === "function") {
+            return value.toDate();
+        }
+
+        const parsed = new Date(value);
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
     // Your fixed base address (starting point)
     const baseAddress = "22 Canary Grass Blvd, Hamilton, Ontario, L0R 1P0";
     
@@ -1917,7 +1931,7 @@ function appointmentMatchesSearch(appointment, query) {
                         return {
                             id: doc.id,
                             ...data,
-                            dateObj: data.date ? data.date.toDate() : new Date()
+                            dateObj: toDateSafe(data.date) || new Date()
                         };
                     });
                     
@@ -1940,10 +1954,12 @@ function appointmentMatchesSearch(appointment, query) {
             throw new Error("Fetched data is not an array.");
         }
 
-        // Attach dateObj for easy sorting/filtering
+        // Attach dateObj for easy sorting/filtering. Keep the Date built from
+        // Firestore; reading a Timestamp with `new Date(...)` yields an
+        // Invalid Date in the browser SDK.
         appointments = allAppointments.map(app => ({
             ...app,
-            dateObj: new Date(app.date)
+            dateObj: app.dateObj || toDateSafe(app.date) || new Date()
         }));
 
         // 🩺 Debug
@@ -2253,7 +2269,7 @@ function renderAppointmentsChart() {
     appointments = snapshot.docs.map(doc => ({
       id: doc.id,
       ...doc.data(),
-      dateObj: doc.data().date.toDate()
+      dateObj: toDateSafe(doc.data().date) || new Date()
     }));
     renderAppointmentsTable();
     updateStats();
@@ -3305,7 +3321,7 @@ async function saveAppointment() {
   showLoading(true);
 
   try {
-    const notificationData = { ...data, dateObj: data.date.toDate() };
+    const notificationData = { ...data, dateObj: toDateSafe(data.date) || new Date() };
 
     if (editingAppointmentId) {
       // 🔄 Update existing appointment
@@ -3380,6 +3396,12 @@ async function saveAppointment() {
             (app.houseAddress?.toLowerCase().includes(searchQuery))
         );
     }
+
+    // Firestore sorts mixed Timestamp/string dates by type, which pushes old
+    // imported rows above today's leads. Sort by the real date client-side.
+    filteredAppointments.sort(
+        (a, b) => (b.dateObj?.getTime() || 0) - (a.dateObj?.getTime() || 0)
+    );
 
     const tbody = document.getElementById("appointments-body");
     tbody.innerHTML = ""; // Clear the current table contents
