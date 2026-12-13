@@ -8,7 +8,7 @@ const cors = require("cors");
 const rateLimit = require("express-rate-limit");
 const admin = require("firebase-admin");
 const gmailService = require("./services/gmailService");
-const { parseEmailLead } = require("./services/leadEmailParser");
+const { parseEmailLead, detectReplyIntent } = require("./services/leadEmailParser");
 const app = express();
 const port = process.env.PORT || 3001;
 const EMAIL_API_KEY =
@@ -599,11 +599,6 @@ async function findExistingLead(lead, cache) {
   return null;
 }
 
-const CONFIRMATION_PATTERN =
-  /\b(yes|yep|yeah|yup|ok|okay|sure|confirm(?:ed|ing|s|ation)?|sounds good|go ahead|proceed|approve(?:d|s)?|accept(?:ed|s)?|that works|works for me)\b/i;
-const NEGATED_CONFIRMATION_PATTERN =
-  /\b(?:not|never|don'?t|do not|can'?t|cannot|won'?t|unable)\b[^.!?\n]{0,30}\b(?:confirm(?:ed|ing|s)?|approve(?:d)?|accept(?:ed|s)?|proceed|work|make it)\b/i;
-
 const CONFIRMATION_STATUS_TRANSITIONS = {
   "Awaiting Confirmation (Quote sent)": "Scheduled (Confirmed)",
   "Awaiting Confirmation": "Scheduled (Confirmed)",
@@ -611,18 +606,11 @@ const CONFIRMATION_STATUS_TRANSITIONS = {
   "Awaiting Install Confirmation": "Scheduled (Confirmed)",
 };
 
-function hasConfirmationKeyword(body) {
-  const text = String(body || "");
-
-  if (!text || NEGATED_CONFIRMATION_PATTERN.test(text)) {
-    return false;
-  }
-
-  return CONFIRMATION_PATTERN.test(text);
-}
-
-function nextConfirmationStatus(currentStatus, body) {
-  if (!hasConfirmationKeyword(body)) {
+function nextConfirmationStatus(currentStatus, intent) {
+  // Conditional or negative replies ("sure, but can we change the time",
+  // "I'm not sure", "please cancel") must never auto-confirm. Leave the
+  // status where it is so the admin can review the reply.
+  if (intent !== "confirmed") {
     return "";
   }
 
@@ -659,16 +647,20 @@ async function storeEmailCommunication(ref, entry) {
     }
 
     oldStatus = data.status || "";
+    let replyIntent = null;
 
     // Only a customer's reply may auto-confirm an appointment; our own
     // outgoing messages must never change the status.
     if (isInbound) {
-      console.log('🔑 Keyword check:', {
+      replyIntent = detectReplyIntent(entry.body);
+
+      console.log('🔑 Reply intent:', {
         body: String(entry.body || '').slice(0, 100),
-        hasConfirmKeyword: hasConfirmationKeyword(entry.body),
+        intent: replyIntent.intent,
+        matched: replyIntent.matched,
       });
 
-      newStatus = nextConfirmationStatus(data.status, entry.body);
+      newStatus = nextConfirmationStatus(data.status, replyIntent.intent);
     }
 
     const update = {
@@ -678,6 +670,11 @@ async function storeEmailCommunication(ref, entry) {
 
     if (isInbound) {
       update.lastInboundEmailAt = admin.firestore.FieldValue.serverTimestamp();
+    }
+
+    if (replyIntent) {
+      update.lastReplyIntent = replyIntent.intent;
+      update.lastReplyIntentAt = admin.firestore.FieldValue.serverTimestamp();
     }
 
     if (newStatus) {

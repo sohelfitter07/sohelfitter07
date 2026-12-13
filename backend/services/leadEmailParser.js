@@ -164,4 +164,91 @@ function parseEmailLead({ subject, body }) {
   return null;
 }
 
-module.exports = { parseEmailLead };
+// ---------------------------------------------------------------------------
+// Reply intent detection
+//
+// "sure" or "yes" on their own are safe to auto-confirm, but a reply that also
+// asks to change the time, or says "not sure", must never be treated as a
+// confirmation. Conditional and negative language always wins over an
+// affirmative word.
+// ---------------------------------------------------------------------------
+
+const DECLINE_PATTERNS = [
+  /\b(?:cancel(?:led|ed|lation|ing|s)?|decline[sd]?|not interested|no longer (?:need|want|require|looking))\b/i,
+  /^\s*(?:no|nope|nah)\b(?!\s*(?:problem|worries|issue|thanks))/i,
+  /\bno thank(?:s| you)\b/i,
+];
+
+const CONDITIONAL_PATTERNS = [
+  /\b(?:change|reschedule|re-schedule|rescheduling|move|postpone|delay|push back|shift)\b/i,
+  /\b(?:different|another|other|new)\s+(?:day|date|time|week|morning|afternoon|slot|window)\b/i,
+  /\b(?:later|earlier|instead|afterwards?|before|around|between)\b/i,
+  /\b(?:but|however|though|although|except|unless|only if|as long as)\b/i,
+  /\b(?:not sure|unsure|not certain|uncertain|maybe|possibly|perhaps|might|not yet|still deciding)\b/i,
+  /\b(?:can'?t|cannot|can not|won'?t|will not|unable|not able|don'?t think|doesn'?t work|does not work|not going to|not available)\b/i,
+  /\b(?:available|availability|free on|open on|work for you)\b/i,
+  /\b(?:what|which|when|how)\b[^.!?\n]{0,40}\b(?:time|day|date|work|available|cost|price|long|late|early)\b/i,
+  /\b(?:question|wondering|quick question|one thing|also|waiting|hold on|let me know|check(?:ing)? with)\b/i,
+  /\bprefer(?:red|ence)?\b/i,
+  /\?/,
+];
+
+const AFFIRMATIVE_PATTERNS = [
+  /\b(?:yes|yep|yeah|yup|sure|ok|okay|confirmed|confirm|approve[ds]?|accept(?:ed)?)\b/i,
+  /\b(?:sounds good|works for me|that works|go ahead|proceed|book it|let'?s do it|see you (?:then|there|on))\b/i,
+  /\b(?:i'?m|i am) (?:good|okay|ok|happy|fine) (?:with|for) (?:that|it|this)\b/i,
+];
+
+function normalizeReplyText(body) {
+  return String(body || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function firstMatch(patterns, text) {
+  for (const pattern of patterns) {
+    const match = pattern.exec(text);
+
+    if (match) {
+      return match[0];
+    }
+  }
+
+  return "";
+}
+
+/**
+ * Classifies a customer reply.
+ *
+ * - `confirmed`: an unambiguous yes (safe to move to Scheduled).
+ * - `needs_review`: affirmative plus conditions, questions, or uncertainty.
+ * - `declined`: explicit cancellation/refusal.
+ * - `unknown`: no clear intent.
+ */
+function detectReplyIntent(body) {
+  const text = normalizeReplyText(body);
+
+  if (!text) {
+    return { intent: "unknown", matched: "" };
+  }
+
+  const decline = firstMatch(DECLINE_PATTERNS, text);
+  if (decline) {
+    return { intent: "declined", matched: decline };
+  }
+
+  const conditional = firstMatch(CONDITIONAL_PATTERNS, text);
+  if (conditional) {
+    return { intent: "needs_review", matched: conditional };
+  }
+
+  const affirmative = firstMatch(AFFIRMATIVE_PATTERNS, text);
+  if (affirmative) {
+    return { intent: "confirmed", matched: affirmative };
+  }
+
+  return { intent: "unknown", matched: "" };
+}
+
+module.exports = { parseEmailLead, detectReplyIntent };
