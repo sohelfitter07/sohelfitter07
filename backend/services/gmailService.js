@@ -22,12 +22,69 @@ function toBase64Lines(value) {
     .replace(/(.{76})/g, '$1\r\n');
 }
 
-function buildRawMessage({ from, to, subject, text, html }) {
+/** Header values must stay on one physical line. */
+function headerValue(message, name) {
+  const target = String(name).toLowerCase();
+  const headers = message?.payload?.headers || [];
+  const header = headers.find(
+    (item) => String(item.name || '').toLowerCase() === target
+  );
+
+  return stripNewlines(header ? header.value : '');
+}
+
+/** Normalizes an RFC 822 Message-ID so it can be used in reply headers. */
+function normalizeMessageId(value) {
+  const clean = String(value || '')
+    .replace(/[\r\n]/g, '')
+    .replace(/^</, '')
+    .replace(/>$/, '')
+    .trim();
+
+  return clean ? `<${clean}>` : '';
+}
+
+/** Folds a long References header so it stays within RFC line limits. */
+function foldHeader(name, values) {
+  const items = values.filter(Boolean);
+
+  if (items.length === 0) {
+    return [];
+  }
+
+  const lines = [];
+  let current = `${name}:`;
+
+  for (const item of items) {
+    if (current.length + item.length + 1 > 76 && current !== `${name}:`) {
+      lines.push(current);
+      current = ` ${item}`;
+    } else {
+      current += ` ${item}`;
+    }
+  }
+
+  lines.push(current);
+
+  return lines;
+}
+
+function buildRawMessage({
+  from,
+  to,
+  subject,
+  text,
+  html,
+  inReplyTo = '',
+  references = [],
+}) {
   const boundary = `cfr_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const lines = [
     `From: ${from}`,
     `To: ${stripNewlines(to)}`,
     `Subject: ${encodeHeaderValue(subject)}`,
+    ...(inReplyTo ? [`In-Reply-To: ${inReplyTo}`] : []),
+    ...foldHeader('References', references),
     'MIME-Version: 1.0',
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
     '',
@@ -134,7 +191,15 @@ async function getAccessToken() {
   return cachedAccessToken;
 }
 
-async function sendEmail({ to, subject = '', text = '', html }) {
+async function sendEmail({
+  to,
+  subject = '',
+  text = '',
+  html,
+  threadId = '',
+  inReplyTo = '',
+  references = [],
+}) {
   if (!to) {
     throw new Error('Missing email recipient');
   }
@@ -145,38 +210,60 @@ async function sendEmail({ to, subject = '', text = '', html }) {
   }
 
   const senderName = process.env.GMAIL_SENDER_NAME || 'Canadian Fitness Repair';
+  const replyThreadId = stripNewlines(threadId);
+  const replyMessageId = normalizeMessageId(inReplyTo);
+  const replyReferences = [...new Set(references.map(normalizeMessageId).filter(Boolean))];
   const raw = buildRawMessage({
     from: `"${stripNewlines(senderName)}" <${stripNewlines(senderAddress)}>`,
     to,
     subject,
     text,
     html: html || text,
+    inReplyTo: replyMessageId,
+    references: replyReferences,
   });
 
   console.log(
-    `[GMAIL] Prepared message (raw length ${raw.length}) from "${senderName} <${senderAddress}>" to "${to}" subject "${subject}"`
+    `[GMAIL] Prepared message (raw length ${raw.length}) from "${senderName} <${senderAddress}>" to "${to}" subject "${subject}"` +
+      (replyThreadId ? ` in thread ${replyThreadId}` : '') +
+      (replyMessageId ? ` replying to ${replyMessageId}` : '')
   );
 
   const accessToken = await getAccessToken();
 
   console.log(`[GMAIL] POST ${GMAIL_SEND_URL}`);
 
-  let response;
-  try {
-    response = await fetch(GMAIL_SEND_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ raw }),
-    });
-  } catch (error) {
-    console.error('[GMAIL] Gmail API network error:', error);
-    throw error;
+  async function postMessage(payload) {
+    let response;
+    try {
+      response = await fetch(GMAIL_SEND_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+    } catch (error) {
+      console.error('[GMAIL] Gmail API network error:', error);
+      throw error;
+    }
+
+    const parsed = await readResponseBody(response);
+    return { response, ...parsed };
   }
 
-  const { data, rawText } = await readResponseBody(response);
+  let { response, data, rawText } = await postMessage(
+    replyThreadId ? { raw, threadId: replyThreadId } : { raw }
+  );
+
+  // A deleted or inaccessible thread must not block the email itself.
+  if (!response.ok && replyThreadId) {
+    console.warn(
+      `[GMAIL] Send into thread ${replyThreadId} failed HTTP ${response.status}; retrying without the thread id`
+    );
+    ({ response, data, rawText } = await postMessage({ raw }));
+  }
 
   console.log(
     `[GMAIL] Gmail API response HTTP ${response.status} ${response.statusText}:`,
@@ -194,6 +281,48 @@ async function sendEmail({ to, subject = '', text = '', html }) {
   );
 
   return data;
+}
+
+/**
+ * Reads the Message-ID/Subject headers of a thread so the next outbound
+ * message can be threaded in Gmail and in the customer's mail client.
+ */
+async function replyContextForThread(threadId) {
+  if (!threadId) {
+    return { inReplyTo: '', references: [], subject: '' };
+  }
+
+  try {
+    const thread = await gmailGet(`/threads/${encodeURIComponent(threadId)}`, {
+      format: 'metadata',
+      metadataHeaders: ['Message-ID', 'Subject', 'From', 'Date'],
+    });
+    const messages = [...(thread?.messages || [])].sort(
+      (a, b) => Number(a.internalDate || 0) - Number(b.internalDate || 0)
+    );
+
+    const identifiers = [];
+    for (const message of messages) {
+      const identifier = normalizeMessageId(headerValue(message, 'Message-ID'));
+      if (identifier && !identifiers.includes(identifier)) {
+        identifiers.push(identifier);
+      }
+    }
+
+    const newest = messages[messages.length - 1];
+
+    return {
+      inReplyTo: identifiers[identifiers.length - 1] || '',
+      references: identifiers.slice(-20),
+      subject: newest ? headerValue(newest, 'Subject') : '',
+    };
+  } catch (error) {
+    console.warn(
+      `[GMAIL] Could not read thread ${threadId} headers:`,
+      error.message || error
+    );
+    return { inReplyTo: '', references: [], subject: '' };
+  }
 }
 
 async function gmailGet(endpoint, params = {}) {
@@ -371,4 +500,5 @@ module.exports = {
   searchMessageIds,
   fetchMessage,
   fetchMessageMetadata,
+  replyContextForThread,
 };

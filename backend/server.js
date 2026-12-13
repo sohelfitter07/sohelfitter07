@@ -177,6 +177,17 @@ function headerValue(message, name) {
   return decodeMimeWords(header ? header.value : "");
 }
 
+/** Normalizes an RFC 822 Message-ID so it can be reused in reply headers. */
+function normalizeMessageId(value) {
+  const clean = String(value || "")
+    .replace(/[\r\n]/g, "")
+    .replace(/^</, "")
+    .replace(/>$/, "")
+    .trim();
+
+  return clean ? `<${clean}>` : "";
+}
+
 function collectBodyParts(part, collected) {
   if (!part) {
     return;
@@ -262,6 +273,7 @@ function parseInboundEmail(message) {
 
   return {
     messageId: message?.id || "",
+    rfcMessageId: normalizeMessageId(headerValue(message, "Message-ID")),
     threadId: message?.threadId || "",
     from,
     fromAddress: addressOf(from),
@@ -360,6 +372,72 @@ function appointmentTimestamp(data) {
     toMillis(data?.createdAt),
     toMillis(data?.updatedAt)
   );
+}
+
+/**
+ * Picks the Gmail thread an outbound email should join. The customer's first
+ * inbound message wins so quotes keep replying inside the original enquiry;
+ * records without inbound mail fall back to the first thread we ever saw.
+ */
+function replyThreadIdFor(data, preferredThreadId) {
+  const preferred = String(preferredThreadId || "").trim();
+  if (preferred) {
+    return preferred;
+  }
+
+  const communications = Array.isArray(data?.communications)
+    ? [...data.communications]
+    : [];
+  communications.sort(
+    (a, b) => toMillis(a?.dateSent) - toMillis(b?.dateSent)
+  );
+
+  const usable = (entry) =>
+    entry && typeof entry.threadId === "string" && entry.threadId.trim() !== "";
+
+  const firstInbound = communications.find(
+    (entry) => entry?.direction === "inbound" && usable(entry)
+  );
+  if (firstInbound) {
+    return firstInbound.threadId;
+  }
+
+  const firstThread = communications.find(usable);
+  if (firstThread) {
+    return firstThread.threadId;
+  }
+
+  if (typeof data?.gmailThreadId === "string" && data.gmailThreadId) {
+    return data.gmailThreadId;
+  }
+
+  if (Array.isArray(data?.gmailThreadIds)) {
+    const stored = data.gmailThreadIds.find(
+      (id) => typeof id === "string" && id.trim() !== ""
+    );
+    if (stored) {
+      return stored;
+    }
+  }
+
+  return "";
+}
+
+/** Ensures a reply subject starts with Re:, without doubling a prefix. */
+function replySubjectFor(subject, originalSubject, isReply) {
+  const provided = String(subject || "").trim();
+  const original = String(originalSubject || "").trim();
+  const base = provided || original;
+
+  if (!base) {
+    return "";
+  }
+
+  if (!isReply || /^\s*(re|aw|fwd?)\s*:/i.test(base)) {
+    return base;
+  }
+
+  return `Re: ${base}`;
 }
 
 async function findAppointmentForEmail({ fromAddress, threadId }) {
@@ -610,6 +688,16 @@ async function storeEmailCommunication(ref, entry) {
       update.gmailThreadIds = admin.firestore.FieldValue.arrayUnion(
         entry.threadId
       );
+
+      // Remember the conversation the lead arrived on so later replies can
+      // join it even if only the thread list survives.
+      if (!data.gmailThreadId) {
+        update.gmailThreadId = entry.threadId;
+      }
+    }
+
+    if (isInbound && entry.rfcMessageId) {
+      update.lastInboundMessageId = entry.rfcMessageId;
     }
 
     transaction.update(ref, update);
@@ -788,7 +876,8 @@ app.post("/api/log", (req, res) => {
 
 // ✅ Email notification endpoint
 app.post("/api/send-email", requireEmailApiKey, async (req, res) => {
-  const { recipient, subject, body, html } = req.body || {};
+  const { recipient, subject, body, html, appointmentId, threadId } =
+    req.body || {};
 
   if (!recipient) {
     return res.status(400).json({ success: false, error: "Missing required field: recipient" });
@@ -796,16 +885,62 @@ app.post("/api/send-email", requireEmailApiKey, async (req, res) => {
 
   try {
     const text = body || "";
+    let appointment = null;
 
-    await gmailService.sendEmail({
+    if (typeof appointmentId === "string" && appointmentId.trim() !== "") {
+      const snapshot = await getFirestore()
+        .collection("appointments")
+        .doc(appointmentId.trim())
+        .get();
+
+      if (snapshot.exists) {
+        appointment = snapshot;
+      }
+    }
+
+    if (!appointment) {
+      appointment = await findAppointmentForEmail({ fromAddress: recipient });
+    }
+
+    // Reply inside the original Gmail conversation instead of starting a new
+    // thread. The thread is resolved from the appointment's stored history so
+    // existing desktop builds get the fix without an app update.
+    const replyThreadId = replyThreadIdFor(appointment?.data() || {}, threadId);
+    const replyContext = replyThreadId
+      ? await gmailService.replyContextForThread(replyThreadId)
+      : { inReplyTo: "", references: [], subject: "" };
+
+    const finalSubject = replySubjectFor(
+      subject,
+      replyContext.subject,
+      Boolean(replyThreadId)
+    );
+
+    const sent = await gmailService.sendEmail({
       to: recipient,
-      subject: subject || "",
+      subject: finalSubject,
       text,
-      html: html || `<div>${escapeHtml(text)}</div>`
+      html: html || `<div>${escapeHtml(text)}</div>`,
+      threadId: replyThreadId,
+      inReplyTo: replyContext.inReplyTo,
+      references: replyContext.references,
     });
-    
-    console.log(`[📧 EMAIL SENT] To: ${recipient}, Subject: ${subject}`);
-    res.status(200).json({ success: true, message: "Email sent successfully" });
+
+    console.log(
+      `[📧 EMAIL SENT] To: ${recipient}, Subject: ${finalSubject}` +
+        (replyThreadId
+          ? `, thread: ${sent?.threadId || replyThreadId}`
+          : ", new thread") +
+        (appointment ? `, appointments/${appointment.id}` : "")
+    );
+
+    res.status(200).json({
+      success: true,
+      message: "Email sent successfully",
+      messageId: sent?.id || null,
+      threadId: sent?.threadId || replyThreadId || null,
+      appointmentId: appointment?.id || null,
+    });
   } catch (error) {
     console.error("Email sending error:", error);
     res.status(500).json({ success: false, error: "Failed to send email" });
@@ -1014,6 +1149,7 @@ app.post("/api/gmail-webhook", async (req, res) => {
       body: parsed.body,
       messageId: parsed.messageId,
       threadId: parsed.threadId,
+      ...(parsed.rfcMessageId ? { rfcMessageId: parsed.rfcMessageId } : {}),
     };
 
     const { duplicate, nextStatus } = await storeEmailCommunication(
@@ -1137,7 +1273,9 @@ app.post("/api/sync-missed-emails", requireEmailApiKey, async (req, res) => {
           reminderEnabled: false,
           needsResend: false,
           gmailThreadId: parsed.threadId || "",
+          gmailThreadIds: parsed.threadId ? [parsed.threadId] : [],
           sourceEmailMessageId: parsed.messageId || messageId,
+          sourceEmailMessageIdHeader: parsed.rfcMessageId || "",
         });
 
         created += 1;
