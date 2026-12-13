@@ -258,12 +258,15 @@ function parseInboundEmail(message) {
   const plain = collected.plain.join("\n").trim();
   const text = plain || htmlToText(collected.html.join("\n"));
   const from = headerValue(message, "From");
+  const to = headerValue(message, "To");
 
   return {
     messageId: message?.id || "",
     threadId: message?.threadId || "",
     from,
     fromAddress: addressOf(from),
+    to,
+    toAddress: addressOf(to),
     subject: headerValue(message, "Subject"),
     // Firestore documents cap at 1 MiB, so keep an unusually large body from
     // breaking the appointment write.
@@ -391,16 +394,21 @@ async function findAppointmentForEmail({ fromAddress, threadId }) {
     addDocs(threadArraySnapshot);
   }
 
-  if (candidates.size === 0 && normalized) {
-    // Legacy records may use different casing than the incoming header, so
-    // compare normalized addresses across the most recent appointments.
+  if (candidates.size === 0 && (normalized || threadId)) {
+    // Legacy records may use different casing than the incoming header, and
+    // older records may predate the thread fields. Compare a recent window of
+    // appointments so both the address and the Gmail thread can still match.
     const snapshot = await appointments
       .orderBy("date", "desc")
       .limit(500)
       .get();
 
     snapshot.docs.forEach((doc) => {
-      if (normalizeEmail(doc.data()?.email) === normalized) {
+      const data = doc.data();
+
+      if (normalized && normalizeEmail(data?.email) === normalized) {
+        candidates.set(doc.id, doc);
+      } else if (threadId && appointmentThreadIds(data).has(threadId)) {
         candidates.set(doc.id, doc);
       }
     });
@@ -949,6 +957,7 @@ app.post("/api/gmail-webhook", async (req, res) => {
 
     console.log('📧 Parsed email:', {
       from: parsed.fromAddress,
+      to: parsed.toAddress,
       subject: parsed.subject,
       direction,
       threadId: parsed.threadId,
@@ -966,10 +975,15 @@ app.post("/api/gmail-webhook", async (req, res) => {
       `[📨 GMAIL WEBHOOK] ${parsed.fromAddress} | "${parsed.subject}" | thread ${parsed.threadId} | ${direction}`
     );
 
-    // Our own outgoing copy has the business address as sender, so it can only
-    // be matched to an appointment through the Gmail thread it belongs to.
-    const matchAddress = direction === "inbound" ? parsed.fromAddress : "";
-    console.log('🔍 Matching appointment for email:', parsed.fromAddress);
+    // Inbound mail matches on the customer's From address. Our own outgoing
+    // copy has the business address as sender, so it must match on the To
+    // recipient (the customer) or on the Gmail thread it belongs to.
+    const matchAddress =
+      direction === "inbound" ? parsed.fromAddress : parsed.toAddress;
+    console.log(
+      `🔍 Matching appointment for ${direction} email:`,
+      matchAddress || "(thread only)"
+    );
 
     const appointment = await findAppointmentForEmail({
       fromAddress: matchAddress,
@@ -977,7 +991,10 @@ app.post("/api/gmail-webhook", async (req, res) => {
     });
 
     if (!appointment) {
-      console.log('❌ No matching appointment found for:', parsed.fromAddress);
+      console.log(
+        '❌ No matching appointment found for:',
+        matchAddress || parsed.fromAddress
+      );
       return res.status(200).json({ success: true });
     }
 
