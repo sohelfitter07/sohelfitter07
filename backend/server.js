@@ -603,7 +603,7 @@ const CONFIRMATION_STATUS_TRANSITIONS = {
   "Awaiting Initial Appointment Confirmation":
     "Customer Confirmed (Pending Admin)",
   "Awaiting Parts Confirmation": "Awaiting Install Confirmation",
-  "Awaiting Install Confirmation": "Customer Confirmed (Pending Admin)",
+  "Awaiting Install Confirmation": "Scheduled Confirmed",
   // Legacy statuses still present on older records.
   "Awaiting Confirmation (Quote sent)": "Customer Confirmed (Pending Admin)",
   "Awaiting Confirmation": "Customer Confirmed (Pending Admin)",
