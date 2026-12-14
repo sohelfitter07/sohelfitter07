@@ -899,7 +899,10 @@ app.post("/api/send-email", requireEmailApiKey, async (req, res) => {
     }
 
     if (!appointment) {
-      appointment = await findAppointmentForEmail({ fromAddress: recipient });
+      appointment = await findAppointmentForEmail({
+        fromAddress: recipient,
+        threadId,
+      });
     }
 
     // Reply inside the original Gmail conversation instead of starting a new
