@@ -600,10 +600,13 @@ async function findExistingLead(lead, cache) {
 }
 
 const CONFIRMATION_STATUS_TRANSITIONS = {
-  "Awaiting Confirmation (Quote sent)": "Scheduled (Confirmed)",
-  "Awaiting Confirmation": "Scheduled (Confirmed)",
+  "Awaiting Initial Appointment Confirmation":
+    "Customer Confirmed (Pending Admin)",
   "Awaiting Parts Confirmation": "Awaiting Install Confirmation",
-  "Awaiting Install Confirmation": "Scheduled (Confirmed)",
+  "Awaiting Install Confirmation": "Customer Confirmed (Pending Admin)",
+  // Legacy statuses still present on older records.
+  "Awaiting Confirmation (Quote sent)": "Customer Confirmed (Pending Admin)",
+  "Awaiting Confirmation": "Customer Confirmed (Pending Admin)",
 };
 
 function nextConfirmationStatus(currentStatus, intent) {
