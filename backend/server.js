@@ -37,6 +37,77 @@ function requireEmailApiKey(req, res, next) {
   return res.status(401).json({ success: false, error: "Unauthorized" });
 }
 
+/**
+ * Admin email access for the PWA and the desktop app.
+ *
+ * Browser requests must present a Firebase ID token for a signed-in admin.
+ * The desktop build calls the server directly (no Origin header) and keeps
+ * using the API key, so installed copies continue to work.
+ */
+async function requireEmailAccess(req, res, next) {
+  const authorization = req.get("authorization") || "";
+  const bearer = authorization.match(/^Bearer\s+(.+)$/i);
+
+  if (bearer) {
+    try {
+      // Initializes the Admin SDK app (and Firestore) on first use.
+      getFirestore();
+
+      const decoded = await admin.auth().verifyIdToken(bearer[1].trim(), true);
+
+      if (decoded.admin !== true) {
+        return res.status(403).json({
+          success: false,
+          error: "This account is not authorized to send email.",
+        });
+      }
+
+      if (decoded.email_verified !== true) {
+        return res.status(403).json({
+          success: false,
+          error: "Verify your email address before sending email.",
+        });
+      }
+
+      req.adminUser = decoded;
+      return next();
+    } catch (error) {
+      console.warn(
+        "[AUTH] Rejected admin ID token:",
+        error?.code || error?.message || error
+      );
+
+      return res.status(401).json({
+        success: false,
+        error: "Your sign-in has expired. Sign in again and retry.",
+      });
+    }
+  }
+
+  // Browsers must never authenticate with the shared desktop key.
+  if (req.get("origin")) {
+    return res.status(401).json({
+      success: false,
+      error: "Sign in required.",
+    });
+  }
+
+  if (!EMAIL_API_KEY) {
+    return res.status(503).json({
+      success: false,
+      error: "Admin API is not configured.",
+    });
+  }
+
+  const provided = req.get("X-API-KEY");
+
+  if (typeof provided === "string" && safeEqual(provided, EMAIL_API_KEY)) {
+    return next();
+  }
+
+  return res.status(401).json({ success: false, error: "Unauthorized" });
+}
+
 // Public website form key. It ships in the page source, so it is not a real
 // secret: it only tags submissions that came from the CFR pages. The real
 // protection is the origin check, the rate limit, and field validation.
@@ -459,6 +530,19 @@ function replySubjectFor(subject, originalSubject, isReply) {
   return `Re: ${base}`;
 }
 
+/**
+ * Thread replies must reuse the conversation's subject. Any supplied subject
+ * (for example a template title) is discarded so the message cannot start a
+ * new Gmail conversation.
+ */
+function threadReplySubject(originalSubject) {
+  const base = String(originalSubject || "")
+    .replace(/^\s*(?:(?:re|aw|fwd?)\s*:\s*)+/i, "")
+    .trim();
+
+  return base ? `Re: ${base}` : "";
+}
+
 async function findAppointmentForEmail({ fromAddress, threadId }) {
   const appointments = getFirestore().collection("appointments");
   const candidates = new Map();
@@ -737,6 +821,8 @@ const allowedOrigins = [
   "http://localhost:5500",
   "https://sohelfitter07.onrender.com",
   "http://localhost:3000", // Add local development URL
+  "https://admin-dashboard-chi-beryl-35.vercel.app",
+  "https://admin-dashboard-cfr14.vercel.app",
   "http://tauri.localhost",
   "https://tauri.localhost",
   "tauri://localhost"
@@ -894,7 +980,7 @@ app.post("/api/log", (req, res) => {
 });
 
 // ✅ Email notification endpoint
-app.post("/api/send-email", requireEmailApiKey, async (req, res) => {
+app.post("/api/send-email", requireEmailAccess, async (req, res) => {
   const { recipient, subject, body, html, appointmentId, threadId } =
     req.body || {};
 
@@ -952,11 +1038,10 @@ app.post("/api/send-email", requireEmailApiKey, async (req, res) => {
       }
     }
 
-    const finalSubject = replySubjectFor(
-      subject,
-      replyContext.subject,
-      Boolean(replyThreadId)
-    );
+    const finalSubject = replyThreadId
+      ? threadReplySubject(replyContext.subject || subject) ||
+        replySubjectFor(subject, "", true)
+      : replySubjectFor(subject, "", false);
 
     const sent = await gmailService.sendEmail({
       to: recipient,
@@ -1006,6 +1091,7 @@ app.post("/api/send-email", requireEmailApiKey, async (req, res) => {
       message: "Email sent successfully",
       messageId: sent?.id || null,
       threadId: sentThreadId || null,
+      subject: finalSubject,
       inReplyTo: replyContext.inReplyTo || null,
       references: replyContext.references || [],
       appointmentId: appointment?.id || null,

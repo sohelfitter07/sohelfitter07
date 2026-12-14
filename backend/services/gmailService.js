@@ -317,13 +317,15 @@ async function replyContextForThread(threadId) {
       }
     }
 
-    const newest = messages[messages.length - 1];
+    const oldest = messages[0];
 
     return {
       exists: true,
       inReplyTo: identifiers[identifiers.length - 1] || '',
       references: identifiers.slice(-20),
-      subject: newest ? headerValue(newest, 'Subject') : '',
+      // The oldest message carries the conversation's original subject. Newest
+      // replies may already include a template subject that split a thread.
+      subject: oldest ? headerValue(oldest, 'Subject') : '',
     };
   } catch (error) {
     console.warn(
