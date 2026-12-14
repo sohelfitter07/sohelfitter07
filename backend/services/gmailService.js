@@ -229,6 +229,10 @@ async function sendEmail({
       (replyMessageId ? ` replying to ${replyMessageId}` : '')
   );
 
+  console.log(
+    `[GMAIL] Reply headers In-Reply-To=${replyMessageId || '(none)'} References=${replyReferences.join(' ') || '(none)'}`
+  );
+
   const accessToken = await getAccessToken();
 
   console.log(`[GMAIL] POST ${GMAIL_SEND_URL}`);
@@ -253,17 +257,9 @@ async function sendEmail({
     return { response, ...parsed };
   }
 
-  let { response, data, rawText } = await postMessage(
+  const { response, data, rawText } = await postMessage(
     replyThreadId ? { raw, threadId: replyThreadId } : { raw }
   );
-
-  // A deleted or inaccessible thread must not block the email itself.
-  if (!response.ok && replyThreadId) {
-    console.warn(
-      `[GMAIL] Send into thread ${replyThreadId} failed HTTP ${response.status}; retrying without the thread id`
-    );
-    ({ response, data, rawText } = await postMessage({ raw }));
-  }
 
   console.log(
     `[GMAIL] Gmail API response HTTP ${response.status} ${response.statusText}:`,
@@ -273,6 +269,18 @@ async function sendEmail({
   if (!response.ok) {
     console.error('[GMAIL] Gmail API error response:', JSON.stringify(data, null, 2));
     const reason = data.error?.message || `HTTP ${response.status}`;
+
+    if (replyThreadId) {
+      // Never retry without the thread id. That silently starts a new Gmail
+      // conversation, which is the exact bug threaded replies must avoid.
+      console.error(
+        `[GMAIL] Refusing to fall back to a new thread after thread ${replyThreadId} failed`
+      );
+      throw new Error(
+        `Gmail could not send into thread ${replyThreadId} (${reason}).`
+      );
+    }
+
     throw new Error(`Gmail send failed: ${reason}`);
   }
 
@@ -289,7 +297,7 @@ async function sendEmail({
  */
 async function replyContextForThread(threadId) {
   if (!threadId) {
-    return { inReplyTo: '', references: [], subject: '' };
+    return { exists: false, inReplyTo: '', references: [], subject: '' };
   }
 
   try {
@@ -312,6 +320,7 @@ async function replyContextForThread(threadId) {
     const newest = messages[messages.length - 1];
 
     return {
+      exists: true,
       inReplyTo: identifiers[identifiers.length - 1] || '',
       references: identifiers.slice(-20),
       subject: newest ? headerValue(newest, 'Subject') : '',
@@ -321,7 +330,69 @@ async function replyContextForThread(threadId) {
       `[GMAIL] Could not read thread ${threadId} headers:`,
       error.message || error
     );
-    return { inReplyTo: '', references: [], subject: '' };
+    return {
+      exists: error.status !== 404,
+      inReplyTo: '',
+      references: [],
+      subject: '',
+    };
+  }
+}
+
+/**
+ * Finds the newest Gmail thread that already contains mail to or from an
+ * address. Used for leads and older records that have no thread id stored, so
+ * a reply can still join the customer's existing conversation instead of
+ * starting a new one.
+ */
+async function threadIdForAddress(address) {
+  const clean = stripNewlines(address);
+
+  if (!clean) {
+    return '';
+  }
+
+  try {
+    // Only the newest handful of messages are needed to find the live thread.
+    // Fetching metadata for a whole mailbox would burn the Gmail quota.
+    const ids = await searchMessageIds(`from:${clean} OR to:${clean}`, {
+      maxResults: 10,
+    });
+
+    if (ids.length === 0) {
+      return '';
+    }
+
+    const messages = (
+      await Promise.all(
+        ids.slice(0, 10).map((id) =>
+          fetchMessageMetadata(id).catch(() => null)
+        )
+      )
+    ).filter(Boolean);
+
+    let newest = null;
+
+    for (const message of messages) {
+      if (!message.threadId) {
+        continue;
+      }
+
+      if (
+        !newest ||
+        Number(message.internalDate || 0) > Number(newest.internalDate || 0)
+      ) {
+        newest = message;
+      }
+    }
+
+    return newest?.threadId || '';
+  } catch (error) {
+    console.warn(
+      `[GMAIL] Could not find an existing thread for ${clean}:`,
+      error.message || error
+    );
+    return '';
   }
 }
 
@@ -474,9 +545,14 @@ async function searchMessageIds(query, { maxResults = 100 } = {}) {
         seen.add(message.id);
         ids.push(message.id);
       }
+
+      if (ids.length >= maxResults) {
+        break;
+      }
     }
 
-    pageToken = page.nextPageToken || '';
+    pageToken =
+      ids.length >= maxResults ? '' : page.nextPageToken || '';
   } while (pageToken);
 
   return ids;
@@ -501,4 +577,5 @@ module.exports = {
   fetchMessage,
   fetchMessageMetadata,
   replyContextForThread,
+  threadIdForAddress,
 };

@@ -374,10 +374,24 @@ function appointmentTimestamp(data) {
   );
 }
 
+const BOUNCE_PATTERN =
+  /delivery status notification|mail delivery (?:subsystem|failed)|delivery has failed|address not found|undelivered mail|returned to sender|message (?:wasn'?t|could not be) delivered|couldn'?t be delivered/i;
+
+/** Delivery failures are system notices, not the customer's conversation. */
+function isBounceCommunication(entry) {
+  if (!entry || entry.direction !== "inbound") {
+    return false;
+  }
+
+  return BOUNCE_PATTERN.test(
+    `${entry.subject || ""} ${entry.body || ""}`
+  );
+}
+
 /**
- * Picks the Gmail thread an outbound email should join. The customer's first
- * inbound message wins so quotes keep replying inside the original enquiry;
- * records without inbound mail fall back to the first thread we ever saw.
+ * Picks the Gmail thread an outbound email should join. The newest customer
+ * reply wins, then the newest reply we sent, then the record-level ids. That
+ * keeps follow-ups in the live conversation instead of an older bounced one.
  */
 function replyThreadIdFor(data, preferredThreadId) {
   const preferred = String(preferredThreadId || "").trim();
@@ -393,18 +407,23 @@ function replyThreadIdFor(data, preferredThreadId) {
   );
 
   const usable = (entry) =>
-    entry && typeof entry.threadId === "string" && entry.threadId.trim() !== "";
+    entry &&
+    !isBounceCommunication(entry) &&
+    typeof entry.threadId === "string" &&
+    entry.threadId.trim() !== "";
 
-  const firstInbound = communications.find(
-    (entry) => entry?.direction === "inbound" && usable(entry)
-  );
-  if (firstInbound) {
-    return firstInbound.threadId;
+  const newestInbound = [...communications]
+    .reverse()
+    .find((entry) => entry?.direction === "inbound" && usable(entry));
+  if (newestInbound) {
+    return newestInbound.threadId;
   }
 
-  const firstThread = communications.find(usable);
-  if (firstThread) {
-    return firstThread.threadId;
+  const newestOutbound = [...communications]
+    .reverse()
+    .find((entry) => entry?.direction === "outbound" && usable(entry));
+  if (newestOutbound) {
+    return newestOutbound.threadId;
   }
 
   if (typeof data?.gmailThreadId === "string" && data.gmailThreadId) {
@@ -412,9 +431,9 @@ function replyThreadIdFor(data, preferredThreadId) {
   }
 
   if (Array.isArray(data?.gmailThreadIds)) {
-    const stored = data.gmailThreadIds.find(
-      (id) => typeof id === "string" && id.trim() !== ""
-    );
+    const stored = [...data.gmailThreadIds]
+      .reverse()
+      .find((id) => typeof id === "string" && id.trim() !== "");
     if (stored) {
       return stored;
     }
@@ -906,12 +925,32 @@ app.post("/api/send-email", requireEmailApiKey, async (req, res) => {
     }
 
     // Reply inside the original Gmail conversation instead of starting a new
-    // thread. The thread is resolved from the appointment's stored history so
-    // existing desktop builds get the fix without an app update.
-    const replyThreadId = replyThreadIdFor(appointment?.data() || {}, threadId);
-    const replyContext = replyThreadId
+    // thread. The client may send the thread explicitly; otherwise resolve it
+    // from the appointment history or, as a last resort, from Gmail's own mail
+    // to and from this customer.
+    let replyThreadId = replyThreadIdFor(appointment?.data() || {}, threadId);
+    let replyContext = replyThreadId
       ? await gmailService.replyContextForThread(replyThreadId)
-      : { inReplyTo: "", references: [], subject: "" };
+      : { exists: false, inReplyTo: "", references: [], subject: "" };
+
+    if (replyThreadId && !replyContext.exists) {
+      console.warn(
+        `[📧 EMAIL] Stored thread ${replyThreadId} no longer exists; looking for another thread for ${recipient}`
+      );
+      replyThreadId = "";
+      replyContext = { exists: false, inReplyTo: "", references: [], subject: "" };
+    }
+
+    if (!replyThreadId) {
+      const discovered = await gmailService.threadIdForAddress(recipient);
+      if (discovered) {
+        replyThreadId = discovered;
+        replyContext = await gmailService.replyContextForThread(discovered);
+        console.log(
+          `[📧 EMAIL] Recovered thread ${discovered} from Gmail for ${recipient}`
+        );
+      }
+    }
 
     const finalSubject = replySubjectFor(
       subject,
@@ -929,19 +968,46 @@ app.post("/api/send-email", requireEmailApiKey, async (req, res) => {
       references: replyContext.references,
     });
 
+    const sentThreadId = sent?.threadId || replyThreadId || "";
+
     console.log(
       `[📧 EMAIL SENT] To: ${recipient}, Subject: ${finalSubject}` +
-        (replyThreadId
-          ? `, thread: ${sent?.threadId || replyThreadId}`
-          : ", new thread") +
+        (sentThreadId ? `, thread: ${sentThreadId}` : ", new thread") +
+        `, In-Reply-To: ${replyContext.inReplyTo || "(none)"}` +
+        `, References: ${(replyContext.references || []).join(" ") || "(none)"}` +
         (appointment ? `, appointments/${appointment.id}` : "")
     );
+
+    // Persist the thread immediately so the next reply can join it even if the
+    // client that sent this message did not save the returned thread id.
+    if (appointment && sentThreadId) {
+      const appointmentData = appointment.data() || {};
+      const patch = {
+        gmailThreadIds: admin.firestore.FieldValue.arrayUnion(sentThreadId),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      };
+
+      if (!appointmentData.gmailThreadId) {
+        patch.gmailThreadId = sentThreadId;
+      }
+
+      try {
+        await appointment.ref.update(patch);
+      } catch (persistError) {
+        console.warn(
+          `[📧 EMAIL] Sent through thread ${sentThreadId} but could not save it on appointments/${appointment.id}:`,
+          persistError.message || persistError
+        );
+      }
+    }
 
     res.status(200).json({
       success: true,
       message: "Email sent successfully",
       messageId: sent?.id || null,
-      threadId: sent?.threadId || replyThreadId || null,
+      threadId: sentThreadId || null,
+      inReplyTo: replyContext.inReplyTo || null,
+      references: replyContext.references || [],
       appointmentId: appointment?.id || null,
     });
   } catch (error) {
