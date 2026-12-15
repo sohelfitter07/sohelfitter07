@@ -840,7 +840,9 @@ app.use(
 );
 
 // ✅ Enable JSON body parsing (needed for log requests)
-app.use(express.json());
+// Invoice PDFs travel as base64 attachments, so the default 100 kB limit is
+// far too small. Keep the cap modest to protect the free Render instance.
+app.use(express.json({ limit: "15mb" }));
 
 // Render terminates HTTPS in front of the app, so req.ip needs the forwarded
 // address to rate-limit the real visitor instead of the proxy.
@@ -980,12 +982,88 @@ app.post("/api/log", (req, res) => {
 });
 
 // ✅ Email notification endpoint
+const MAX_ATTACHMENT_BYTES = 12 * 1024 * 1024;
+const MAX_ATTACHMENT_COUNT = 5;
+
+function normalizeAttachments(raw) {
+  if (raw == null) {
+    return [];
+  }
+
+  if (!Array.isArray(raw)) {
+    throw new Error("attachments must be an array");
+  }
+
+  if (raw.length > MAX_ATTACHMENT_COUNT) {
+    throw new Error(`Too many attachments (max ${MAX_ATTACHMENT_COUNT})`);
+  }
+
+  let totalBytes = 0;
+
+  return raw.map((entry, index) => {
+    const item = entry || {};
+    const filename = String(item.filename || "")
+      .replace(/[\r\n"]/g, " ")
+      .trim()
+      .slice(0, 180);
+    const mimeType = String(item.mimeType || "application/octet-stream")
+      .replace(/[\r\n]/g, "")
+      .trim();
+    const rawContent = String(item.contentBase64 || "")
+      .replace(/^data:[^;]+;base64,/, "")
+      .replace(/\s+/g, "");
+
+    if (!filename) {
+      throw new Error(`Attachment ${index + 1} is missing a filename`);
+    }
+
+    if (!rawContent) {
+      throw new Error(`Attachment ${index + 1} is empty`);
+    }
+
+    const buffer = Buffer.from(rawContent, "base64");
+
+    if (buffer.length === 0) {
+      throw new Error(`Attachment ${index + 1} is not valid base64`);
+    }
+
+    totalBytes += buffer.length;
+
+    if (totalBytes > MAX_ATTACHMENT_BYTES) {
+      throw new Error("Attachments are too large (max 12 MB total)");
+    }
+
+    return {
+      filename,
+      mimeType,
+      contentBase64: buffer.toString("base64"),
+    };
+  });
+}
+
 app.post("/api/send-email", requireEmailAccess, async (req, res) => {
-  const { recipient, subject, body, html, appointmentId, threadId } =
-    req.body || {};
+  const {
+    recipient,
+    subject,
+    body,
+    html,
+    appointmentId,
+    threadId,
+    attachments,
+  } = req.body || {};
 
   if (!recipient) {
     return res.status(400).json({ success: false, error: "Missing required field: recipient" });
+  }
+
+  let normalizedAttachments;
+
+  try {
+    normalizedAttachments = normalizeAttachments(attachments);
+  } catch (attachmentError) {
+    return res
+      .status(400)
+      .json({ success: false, error: attachmentError.message });
   }
 
   try {
@@ -1051,6 +1129,7 @@ app.post("/api/send-email", requireEmailAccess, async (req, res) => {
       threadId: replyThreadId,
       inReplyTo: replyContext.inReplyTo,
       references: replyContext.references,
+      attachments: normalizedAttachments,
     });
 
     const sentThreadId = sent?.threadId || replyThreadId || "";

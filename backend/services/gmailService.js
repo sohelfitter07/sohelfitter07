@@ -22,6 +22,26 @@ function toBase64Lines(value) {
     .replace(/(.{76})/g, '$1\r\n');
 }
 
+/** Wraps an already-encoded base64 string to 76-character MIME lines. */
+function wrapBase64(value) {
+  return String(value || '').replace(/(.{76})/g, '$1\r\n');
+}
+
+/** Keeps attachment filenames safe inside a MIME header. */
+function safeFilename(value) {
+  return stripNewlines(value)
+    .replace(/["\\]/g, '')
+    .replace(/[^\x20-\x7E]/g, '_')
+    .slice(0, 180) || 'attachment';
+}
+
+function safeMimeType(value) {
+  const clean = stripNewlines(value);
+  return /^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/.test(clean)
+    ? clean
+    : 'application/octet-stream';
+}
+
 /** Header values must stay on one physical line. */
 function headerValue(message, name) {
   const target = String(name).toLowerCase();
@@ -77,30 +97,65 @@ function buildRawMessage({
   html,
   inReplyTo = '',
   references = [],
+  attachments = [],
 }) {
-  const boundary = `cfr_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-  const lines = [
+  const altBoundary = `cfr_alt_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const mixedBoundary = `cfr_mix_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+
+  const bodyPart = [
+    `--${altBoundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    toBase64Lines(text || ''),
+    `--${altBoundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    toBase64Lines(html || text || ''),
+    `--${altBoundary}--`,
+    '',
+  ];
+
+  const headers = [
     `From: ${from}`,
     `To: ${stripNewlines(to)}`,
     `Subject: ${encodeHeaderValue(subject)}`,
     ...(inReplyTo ? [`In-Reply-To: ${inReplyTo}`] : []),
     ...foldHeader('References', references),
     'MIME-Version: 1.0',
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/plain; charset="UTF-8"',
-    'Content-Transfer-Encoding: base64',
-    '',
-    toBase64Lines(text || ''),
-    `--${boundary}`,
-    'Content-Type: text/html; charset="UTF-8"',
-    'Content-Transfer-Encoding: base64',
-    '',
-    toBase64Lines(html || text || ''),
-    `--${boundary}--`,
-    '',
   ];
+
+  let lines;
+
+  if (attachments.length > 0) {
+    lines = [
+      ...headers,
+      `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`,
+      '',
+      `--${mixedBoundary}`,
+      `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+      '',
+      ...bodyPart,
+      ...attachments.flatMap((attachment) => [
+        `--${mixedBoundary}`,
+        `Content-Type: ${safeMimeType(attachment.mimeType)}; name="${safeFilename(attachment.filename)}"`,
+        'Content-Transfer-Encoding: base64',
+        `Content-Disposition: attachment; filename="${safeFilename(attachment.filename)}"`,
+        '',
+        wrapBase64(attachment.contentBase64),
+      ]),
+      `--${mixedBoundary}--`,
+      '',
+    ];
+  } else {
+    lines = [
+      ...headers,
+      `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+      '',
+      ...bodyPart,
+    ];
+  }
 
   // Gmail's API requires base64url without "=" padding.
   return Buffer.from(lines.join('\r\n'), 'utf8')
@@ -199,6 +254,7 @@ async function sendEmail({
   threadId = '',
   inReplyTo = '',
   references = [],
+  attachments = [],
 }) {
   if (!to) {
     throw new Error('Missing email recipient');
@@ -221,12 +277,18 @@ async function sendEmail({
     html: html || text,
     inReplyTo: replyMessageId,
     references: replyReferences,
+    attachments,
   });
 
   console.log(
     `[GMAIL] Prepared message (raw length ${raw.length}) from "${senderName} <${senderAddress}>" to "${to}" subject "${subject}"` +
       (replyThreadId ? ` in thread ${replyThreadId}` : '') +
-      (replyMessageId ? ` replying to ${replyMessageId}` : '')
+      (replyMessageId ? ` replying to ${replyMessageId}` : '') +
+      (attachments.length > 0
+        ? ` with ${attachments.length} attachment(s): ${attachments
+            .map((attachment) => attachment.filename)
+            .join(', ')}`
+        : '')
   );
 
   console.log(
@@ -573,6 +635,7 @@ async function fetchMessageMetadata(messageId) {
 
 module.exports = {
   sendEmail,
+  buildRawMessage,
   getAccessToken,
   fetchLatestMessageForHistory,
   searchMessageIds,
