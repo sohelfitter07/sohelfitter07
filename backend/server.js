@@ -308,15 +308,24 @@ function addressOf(value) {
 }
 
 const QUOTED_REPLY_MARKERS = [
-  /^\s*On\b[^\n]*\bwrote:.*$/im,
-  /^\s*-{2,}\s*Original Message\s*-{2,}\s*$/im,
-  /^\s*From:\s*.+\r?\n\s*(?:Sent|Date):\s*.+\r?\n\s*To:\s*.+$/im,
-  /^\s*_{10,}\s*$/m,
+  // Gmail / Apple Mail attribution ("On Tue, Dec 15, ... wrote:"), including
+  // clients that wrap the attribution onto more than one line.
+  /(?:^|\n)[ \t]*On\b[^\n]*(?:\n[^\n]*){0,3}?[ \t]*wrote:[ \t]*(?=\n|$)/i,
+  /(?:^|\n)[ \t]*-{2,}\s*Original Message\s*-{2,}[ \t]*(?=\n|$)/i,
+  /(?:^|\n)[ \t]*From:[ \t]*[^\n]+\n[ \t]*(?:Sent|Date):[ \t]*[^\n]+\n[ \t]*To:[ \t]*[^\n]+/i,
+  /(?:^|\n)[ \t]*_{10,}[ \t]*(?=\n|$)/,
 ];
 
+const SIGNATURE_MARKERS = [
+  /(?:^|\n)[ \t]*--[ \t]*(?=\n|$)/,
+  /(?:^|\n)[ \t]*Sent from my (?:iPhone|iPad|iPod|Android|Samsung|Galaxy|Pixel|mobile|phone|BlackBerry|Windows Mail|Mail for Windows)[^\n]*(?=\n|$)/i,
+  /(?:^|\n)[ \t]*Get Outlook for (?:iOS|Android)[^\n]*(?=\n|$)/i,
+];
+
+/** Keeps only the new reply text; quoted history and signatures are removed. */
 function stripQuotedReply(value) {
-  let text = String(value || "").replace(/\r\n/g, "\n");
-  text = text.replace(/Email sent via EmailJS\.com/gi, "");
+  const raw = String(value || "").replace(/\r\n/g, "\n");
+  let text = raw.replace(/Email sent via EmailJS\.com/gi, "");
 
   for (const marker of QUOTED_REPLY_MARKERS) {
     const match = marker.exec(text);
@@ -330,17 +339,30 @@ function stripQuotedReply(value) {
     .filter((line) => !/^\s*>/.test(line))
     .join("\n");
 
-  return text.replace(/\n{3,}/g, "\n\n").trim();
+  for (const marker of SIGNATURE_MARKERS) {
+    const match = marker.exec(text);
+    if (match && match.index > 0) {
+      text = text.slice(0, match.index);
+    }
+  }
+
+  text = text.replace(/\n{3,}/g, "\n\n").trim();
+  return text || raw.trim();
 }
 
-function parseInboundEmail(message) {
+function collectEmailText(message) {
   const collected = { plain: [], html: [] };
   collectBodyParts(message?.payload, collected);
 
   const plain = collected.plain.join("\n").trim();
-  const text = plain || htmlToText(collected.html.join("\n"));
+  return plain || htmlToText(collected.html.join("\n"));
+}
+
+function parseInboundEmail(message) {
+  const text = collectEmailText(message);
   const from = headerValue(message, "From");
   const to = headerValue(message, "To");
+  const replyTo = headerValue(message, "Reply-To");
 
   return {
     messageId: message?.id || "",
@@ -350,10 +372,15 @@ function parseInboundEmail(message) {
     fromAddress: addressOf(from),
     to,
     toAddress: addressOf(to),
+    replyTo,
+    replyToAddress: addressOf(replyTo),
     subject: headerValue(message, "Subject"),
-    // Firestore documents cap at 1 MiB, so keep an unusually large body from
-    // breaking the appointment write.
-    body: stripQuotedReply(text).slice(0, 20000),
+    // Keep the raw message (quoted history included) on the stored record for
+    // parsing and debugging. `cleanBody` is only the newest reply text, used
+    // for intent detection and never shown directly. Firestore documents cap
+    // at 1 MiB, so trim unusually large bodies.
+    body: text.slice(0, 20000),
+    cleanBody: stripQuotedReply(text).slice(0, 20000),
   };
 }
 
@@ -678,10 +705,19 @@ async function findExistingLead(lead, cache) {
     );
   }
 
+  // Repeat customers can have several records with the same name/email/phone;
+  // prefer the newest one so a fresh website lead links to its own document.
+  const matched = [];
   for (const [id, data] of candidates) {
     if (isSameLead(data, lead)) {
-      return { id, data };
+      matched.push({ id, data });
     }
+  }
+  if (matched.length > 0) {
+    matched.sort(
+      (a, b) => appointmentTimestamp(b.data) - appointmentTimestamp(a.data)
+    );
+    return matched[0];
   }
 
   // Emails and phone numbers are stored in mixed formats/casing on older
@@ -700,6 +736,218 @@ async function findExistingLead(lead, cache) {
   }
 
   return null;
+}
+
+const LEAD_NOTIFICATION_SUBJECT = /^\s*New\s+(?:Quote|Contact)\s+Request\s*:/i;
+
+/**
+ * Matches a website lead-notification email (EmailJS) to the appointment the
+ * form created. EmailJS sends from/to the business mailbox, so the customer is
+ * only present in the parsed body fields.
+ */
+async function findLeadAppointment(lead, cache) {
+  const exact = await findExistingLead(lead, cache);
+  if (exact) {
+    return exact;
+  }
+
+  const appointments = getFirestore().collection("appointments");
+  const email = normalizeEmail(lead.email);
+  const phone = phoneKey(lead.phone);
+  const candidates = new Map();
+
+  if (email) {
+    const variants = [...new Set([String(lead.email).trim(), email])].filter(
+      Boolean
+    );
+    const snapshot = await appointments
+      .where("email", "in", variants.slice(0, 10))
+      .limit(25)
+      .get();
+    snapshot.docs.forEach((doc) => candidates.set(doc.id, doc.data() || {}));
+  }
+
+  if (phone) {
+    const variants = [
+      ...new Set([String(lead.phone).trim(), digitsOnly(lead.phone), phone]),
+    ].filter(Boolean);
+    const snapshot = await appointments
+      .where("phone", "in", variants.slice(0, 10))
+      .limit(25)
+      .get();
+    snapshot.docs.forEach((doc) => candidates.set(doc.id, doc.data() || {}));
+  }
+
+  const matches = [...candidates].filter(
+    ([, data]) =>
+      (email && normalizeEmail(data.email) === email) ||
+      (phone && phoneKey(data.phone) === phone)
+  );
+
+  if (matches.length === 0) {
+    return null;
+  }
+
+  const targetName = nameKey(lead.name);
+  const named = matches
+    .filter(
+      ([, data]) => nameKey(data.customer || data.name || "") === targetName
+    )
+    .sort(([, a], [, b]) => appointmentTimestamp(b) - appointmentTimestamp(a));
+  if (named.length > 0) {
+    return { id: named[0][0], data: named[0][1] };
+  }
+
+  const ranked = matches.sort(
+    ([, a], [, b]) => appointmentTimestamp(b) - appointmentTimestamp(a)
+  );
+  return ranked.length === 1 ? { id: ranked[0][0], data: ranked[0][1] } : null;
+}
+
+/** Persists the Gmail thread + original enquiry identifiers on an appointment. */
+async function linkAppointmentThread(ref, data, link) {
+  if (!ref || !link?.threadId) {
+    return;
+  }
+
+  const patch = {
+    gmailThreadIds: admin.firestore.FieldValue.arrayUnion(link.threadId),
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  };
+
+  if (!data?.gmailThreadId) {
+    patch.gmailThreadId = link.threadId;
+  }
+
+  if (link.sourceMessageId && !data?.sourceEmailMessageId) {
+    patch.sourceEmailMessageId = link.sourceMessageId;
+  }
+
+  if (link.sourceMessageIdHeader && !data?.sourceEmailMessageIdHeader) {
+    patch.sourceEmailMessageIdHeader = link.sourceMessageIdHeader;
+  }
+
+  if (link.sourceSubject && !data?.sourceEmailSubject) {
+    patch.sourceEmailSubject = link.sourceSubject;
+  }
+
+  await ref.update(patch);
+}
+
+function sanitizeSearchTerm(value) {
+  return String(value || "")
+    .replace(/["\\\r\n]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Finds the original EmailJS/website enquiry thread for a lead. EmailJS mail
+ * has the business mailbox as From/To (the customer only appears in Reply-To
+ * and the body), so the thread has to be located by customer email/phone/name
+ * and the original "New Quote/Contact Request" subject.
+ */
+async function findOriginalEnquiryThread({ recipient, appointmentData = {} }) {
+  const email = normalizeEmail(recipient || appointmentData.email);
+  if (!email) {
+    return null;
+  }
+
+  const name = sanitizeSearchTerm(appointmentData.customer || "");
+  const phone = phoneKey(appointmentData.phone || "");
+  const queries = [];
+
+  if (name) {
+    queries.push(`subject:"New Quote Request: ${name}"`);
+    queries.push(`subject:"New Contact Request: ${name}"`);
+  }
+
+  queries.push(
+    `"${email}" subject:("New Quote Request" OR "New Contact Request")`
+  );
+
+  const candidateIds = [];
+  const seen = new Set();
+
+  for (const query of queries) {
+    if (candidateIds.length >= 24) {
+      break;
+    }
+
+    try {
+      const ids = await gmailService.searchMessageIds(query, {
+        maxResults: 10,
+      });
+      for (const id of ids) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          candidateIds.push(id);
+        }
+      }
+    } catch (error) {
+      console.warn(
+        `[GMAIL] Original enquiry search failed for "${query}":`,
+        error.message || error
+      );
+    }
+  }
+
+  const createdMs =
+    toMillis(appointmentData.createdAt) || toMillis(appointmentData.date);
+  let best = null;
+
+  for (const id of candidateIds.slice(0, 24)) {
+    let message;
+
+    try {
+      message = await gmailService.fetchMessage(id);
+    } catch (error) {
+      continue;
+    }
+
+    const subject = headerValue(message, "Subject");
+
+    // Replies carry "Re: ..." and belong to the quote thread, not the enquiry.
+    if (!LEAD_NOTIFICATION_SUBJECT.test(subject)) {
+      continue;
+    }
+
+    const parsed = parseInboundEmail(message);
+    const lead = parseEmailLead({
+      subject: parsed.subject || subject,
+      body: parsed.body,
+    });
+
+    if (!lead || !lead.name) {
+      continue;
+    }
+
+    const emailMatches = normalizeEmail(lead.email) === email;
+    const phoneMatches = Boolean(phone) && phoneKey(lead.phone) === phone;
+
+    if (!emailMatches && !phoneMatches) {
+      continue;
+    }
+
+    if (!emailMatches && nameKey(lead.name) !== nameKey(name)) {
+      continue;
+    }
+
+    const sentMs = Number(message.internalDate) || 0;
+    const score = createdMs ? -Math.abs(sentMs - createdMs) : sentMs;
+
+    if (!best || score > best.score) {
+      best = {
+        score,
+        threadId: parsed.threadId || message.threadId || "",
+        messageId: parsed.messageId || message.id || "",
+        rfcMessageId: parsed.rfcMessageId || "",
+        subject,
+      };
+    }
+  }
+
+  return best && best.threadId ? best : null;
 }
 
 const CONFIRMATION_STATUS_TRANSITIONS = {
@@ -725,9 +973,10 @@ function nextConfirmationStatus(currentStatus, intent) {
   );
 }
 
-async function storeEmailCommunication(ref, entry) {
+async function storeEmailCommunication(ref, entry, analysisBody = entry.body) {
   const db = getFirestore();
   const isInbound = entry.direction === "inbound";
+  const replyText = analysisBody || entry.body || "";
   let duplicate = false;
   let oldStatus = "";
   let newStatus = "";
@@ -758,10 +1007,10 @@ async function storeEmailCommunication(ref, entry) {
     // Only a customer's reply may auto-confirm an appointment; our own
     // outgoing messages must never change the status.
     if (isInbound) {
-      replyIntent = detectReplyIntent(entry.body);
+      replyIntent = detectReplyIntent(replyText);
 
       console.log('🔑 Reply intent:', {
-        body: String(entry.body || '').slice(0, 100),
+        body: String(replyText || '').slice(0, 100),
         intent: replyIntent.intent,
         matched: replyIntent.matched,
       });
@@ -1096,13 +1345,61 @@ app.post("/api/send-email", requireEmailAccess, async (req, res) => {
     let replyContext = replyThreadId
       ? await gmailService.replyContextForThread(replyThreadId)
       : { exists: false, inReplyTo: "", references: [], subject: "" };
+    let discoveredEnquiry = null;
 
     if (replyThreadId && !replyContext.exists) {
       console.warn(
-        `[📧 EMAIL] Stored thread ${replyThreadId} no longer exists; looking for another thread for ${recipient}`
+        `[EMAIL] Stored thread ${replyThreadId} no longer exists; looking for another thread for ${recipient}`
       );
       replyThreadId = "";
       replyContext = { exists: false, inReplyTo: "", references: [], subject: "" };
+    }
+
+    if (!replyThreadId) {
+      // The original website enquiry arrives as an EmailJS notification from
+      // the business mailbox to itself, so its Gmail thread cannot be found by
+      // the customer's address. Find it by the lead details/subject and link
+      // it before the first quote or reply is sent.
+      const enquiry = await findOriginalEnquiryThread({
+        recipient,
+        appointmentData: appointment?.data() || {},
+      });
+
+      if (enquiry?.threadId) {
+        const enquiryContext = await gmailService.replyContextForThread(
+          enquiry.threadId
+        );
+
+        if (enquiryContext.exists) {
+          replyThreadId = enquiry.threadId;
+          replyContext = enquiryContext;
+          discoveredEnquiry = enquiry;
+          console.log(
+            `[EMAIL] Linked original enquiry thread ${replyThreadId} for ${recipient}` +
+              (enquiry.subject ? ` ("${enquiry.subject}")` : "")
+          );
+
+          if (appointment) {
+            try {
+              await linkAppointmentThread(
+                appointment.ref,
+                appointment.data() || {},
+                {
+                  threadId: replyThreadId,
+                  sourceMessageId: enquiry.messageId,
+                  sourceMessageIdHeader: enquiry.rfcMessageId,
+                  sourceSubject: enquiry.subject,
+                }
+              );
+            } catch (linkError) {
+              console.warn(
+                `[EMAIL] Could not save enquiry thread ${replyThreadId} on appointments/${appointment.id}:`,
+                linkError.message || linkError
+              );
+            }
+          }
+        }
+      }
     }
 
     if (!replyThreadId) {
@@ -1111,7 +1408,7 @@ app.post("/api/send-email", requireEmailAccess, async (req, res) => {
         replyThreadId = discovered;
         replyContext = await gmailService.replyContextForThread(discovered);
         console.log(
-          `[📧 EMAIL] Recovered thread ${discovered} from Gmail for ${recipient}`
+          `[EMAIL] Recovered thread ${discovered} from Gmail for ${recipient}`
         );
       }
     }
@@ -1145,25 +1442,21 @@ app.post("/api/send-email", requireEmailAccess, async (req, res) => {
     // Persist the thread immediately so the next reply can join it even if the
     // client that sent this message did not save the returned thread id.
     if (appointment && sentThreadId) {
-      const appointmentData = appointment.data() || {};
-      const patch = {
-        gmailThreadIds: admin.firestore.FieldValue.arrayUnion(sentThreadId),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      };
-
-      if (!appointmentData.gmailThreadId) {
-        patch.gmailThreadId = sentThreadId;
-      }
-
       try {
-        await appointment.ref.update(patch);
+        await linkAppointmentThread(appointment.ref, appointment.data() || {}, {
+          threadId: sentThreadId,
+          sourceMessageId: discoveredEnquiry?.messageId || "",
+          sourceMessageIdHeader: discoveredEnquiry?.rfcMessageId || "",
+          sourceSubject: discoveredEnquiry?.subject || "",
+        });
       } catch (persistError) {
         console.warn(
-          `[📧 EMAIL] Sent through thread ${sentThreadId} but could not save it on appointments/${appointment.id}:`,
+          `[EMAIL] Sent through thread ${sentThreadId} but could not save it on appointments/${appointment.id}:`,
           persistError.message || persistError
         );
       }
     }
+
 
     res.status(200).json({
       success: true,
@@ -1315,6 +1608,53 @@ app.post("/api/gmail-webhook", async (req, res) => {
     }
 
     const parsed = parseInboundEmail(message);
+
+    // Website lead notifications (EmailJS) are sent from/to the business
+    // mailbox, with the customer only in Reply-To/body. Match them to the
+    // appointment created by the form and store the enquiry's Gmail thread and
+    // RFC Message-ID before the first quote is sent.
+    if (LEAD_NOTIFICATION_SUBJECT.test(parsed.subject || "")) {
+      const enquiryLead = parseEmailLead({
+        subject: parsed.subject,
+        body: parsed.body,
+      });
+
+      if (
+        enquiryLead &&
+        enquiryLead.name &&
+        (enquiryLead.email || enquiryLead.phone)
+      ) {
+        const existingLead = await findLeadAppointment(enquiryLead, {
+          recentSnapshot: null,
+        });
+
+        if (existingLead) {
+          try {
+            await linkAppointmentThread(
+              getFirestore().collection("appointments").doc(existingLead.id),
+              existingLead.data || {},
+              {
+                threadId: parsed.threadId,
+                sourceMessageId: parsed.messageId || message?.id || "",
+                sourceMessageIdHeader: parsed.rfcMessageId || "",
+                sourceSubject: parsed.subject || "",
+              }
+            );
+            console.log(
+              `[GMAIL WEBHOOK] Linked lead notification thread ${parsed.threadId} to appointments/${existingLead.id} (${existingLead.data?.customer || enquiryLead.name})`
+            );
+          } catch (linkError) {
+            console.error(
+              `[GMAIL WEBHOOK] Lead notification ${parsed.messageId} matched appointments/${existingLead.id} but the thread link failed:`,
+              linkError.message || linkError
+            );
+          }
+
+          return res.status(200).json({ success: true });
+        }
+      }
+    }
+
     const mailbox = normalizeEmail(
       notification.emailAddress ||
         process.env.GMAIL_SENDER ||
@@ -1388,7 +1728,8 @@ app.post("/api/gmail-webhook", async (req, res) => {
 
     const { duplicate, nextStatus } = await storeEmailCommunication(
       appointment.ref,
-      entry
+      entry,
+      parsed.cleanBody
     );
 
     if (duplicate) {
@@ -1575,3 +1916,12 @@ app.listen(port, () => {
   console.log(`- POST /api/gmail-webhook`);
   console.log(`- POST /api/sync-missed-emails`);
 });
+
+module.exports = {
+  app,
+  parseInboundEmail,
+  stripQuotedReply,
+  findOriginalEnquiryThread,
+  findLeadAppointment,
+  linkAppointmentThread,
+};
