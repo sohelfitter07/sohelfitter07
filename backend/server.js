@@ -1206,6 +1206,18 @@ const carrierGateways = {
 };
 
 // ✅ Secure endpoint for Firebase config
+app.get("/api/health", (req, res) => {
+  res.status(200).json({
+    success: true,
+    service: "cfr-backend",
+    features: {
+      leadThreadLinking: true,
+      originalEnquiryFallback: true,
+      rawReplyBodies: true,
+    },
+  });
+});
+
 app.get("/api/firebase-config", (req, res) => {
   res.json({
     apiKey: process.env.FIREBASE_API_KEY,
