@@ -149,6 +149,48 @@ h1, h2, h3, h4, h5, h6 { font-family: var(--font-heading); }
             border-top: 1px solid #2a2a3a;
         }
 
+        .warranty-policy {
+            margin-top: 2.5rem;
+            padding-top: 1.75rem;
+            border-top: 2px solid var(--brand);
+        }
+        .warranty-policy > h2 {
+            font-size: 1.6rem;
+            font-weight: 800;
+            margin-bottom: 1rem;
+            color: var(--white);
+        }
+        .warranty-item {
+            padding: 0.9rem 0;
+            border-bottom: 1px solid #2a2a3a;
+        }
+        .warranty-item:last-child {
+            border-bottom: none;
+        }
+        .warranty-item h3 {
+            font-size: 1.05rem;
+            font-weight: 700;
+            margin-bottom: 0.45rem;
+            color: #bdbdff;
+            font-family: var(--font-heading);
+        }
+        .warranty-item p {
+            font-size: 0.98rem;
+            line-height: 1.55;
+            color: var(--white);
+            margin-bottom: 0.5rem;
+        }
+        .warranty-item ul {
+            margin: 0.25rem 0 0.6rem 1.35rem;
+            padding: 0;
+        }
+        .warranty-item li {
+            font-size: 0.95rem;
+            line-height: 1.5;
+            margin-bottom: 0.3rem;
+            color: var(--white);
+        }
+
         @media (max-width: 650px) {
             .content { padding: 1.5rem; }
             .header { padding: 1.5rem; }
@@ -210,6 +252,21 @@ h1, h2, h3, h4, h5, h6 { font-family: var(--font-heading); }
                 background: #fef3c7;
                 border-left-color: #d97706;
             }
+            .warranty-policy {
+                border-top-color: #999;
+            }
+            .warranty-policy > h2 {
+                color: black;
+            }
+            .warranty-item {
+                border-bottom-color: #ddd;
+            }
+            .warranty-item h3 {
+                color: var(--brand-700);
+            }
+            .warranty-item p, .warranty-item li {
+                color: black;
+            }
             .footer-note {
                 color: #555;
                 border-top-color: #ccc;
@@ -253,9 +310,48 @@ h1, h2, h3, h4, h5, h6 { font-family: var(--font-heading); }
             <div class="term-item"><div class="term-number">20</div><div class="term-text"><strong>Customer no-show or last‑minute cancellation after dispatch</strong> — If a customer cancels or reschedules an appointment <strong>after the technician has already been dispatched</strong> (e.g., technician is en route to the property or has arrived at the location), or if the customer is not present at the scheduled time and does not respond within 15 minutes of the technician’s arrival, Canadian Fitness Repair reserves the right to charge the <strong>full service fee</strong>. This includes situations where the customer “changes their mind” after the technician has already committed travel time and resources. The fee will be invoiced and must be paid before any future appointments are scheduled.</div></div>
         </div>
 
+        <section class="warranty-policy">
+            <h2>Warranty Policy</h2>
+            <div class="warranty-item">
+                <h3>1. Replacement Parts Warranty Only</h3>
+                <p>Canadian Fitness Repair provides a limited warranty only on replacement parts installed by our technician during the service appointment. This warranty does not apply to pre-existing parts, original manufacturer components that were not replaced, or any other unrelated part of the equipment.</p>
+                <ul>
+                    <li>Walking Belts &amp; Rollers: 30 days from the appointment date.</li>
+                    <li>All Electronic Components: 4 weeks from the appointment date.</li>
+                    <li>Warranty applies only to the specific replacement part installed by Canadian Fitness Repair, not the rest of the machine.</li>
+                </ul>
+            </div>
+            <div class="warranty-item">
+                <h3>2. No Labor Warranty</h3>
+                <p>There is no warranty on labor or workmanship. The service fee covers the diagnostic and repair visit on site.</p>
+            </div>
+            <div class="warranty-item">
+                <h3>3. No Warranty When No Parts Are Replaced</h3>
+                <p>If the reported issue is diagnosed, repaired, or resolved without installing any replacement parts (including diagnostic appointments, adjustments, tune-ups, or regular maintenance), the service is provided without any warranty.</p>
+            </div>
+            <div class="warranty-item">
+                <h3>4. No Warranty on Installation or Relocation</h3>
+                <p>Installation of new equipment, or reinstallation/re-setup after relocating equipment, is provided without any warranty (neither parts nor labor).</p>
+            </div>
+            <div class="warranty-item">
+                <h3>5. Mandatory On-Site Testing &amp; Acceptance</h3>
+                <p>At the end of every appointment, the customer (or an authorized representative) must test the equipment while the technician is still on site and flag any issue immediately. Any issue not reported before the technician departs will be treated as a new, separate service call, subject to a new service fee and a new booking.</p>
+            </div>
+            <div class="warranty-item">
+                <h3>6. Warranty Claim Conditions</h3>
+                <p>To claim a parts warranty, the customer must:</p>
+                <ul>
+                    <li>Report the issue within the applicable warranty period (30 days for walking belts and rollers; 4 weeks for electronic components).</li>
+                    <li>Ensure the equipment has not been tampered with, relocated, or serviced by a third party after our visit.</li>
+                    <li>Allow Canadian Fitness Repair to inspect the specific part we replaced.</li>
+                </ul>
+                <p>If we attend a warranty call and determine that the issue is not caused by the part we replaced, but by another existing part, unrelated component, or unrelated issue, the warranty claim will not apply, and the service call will be chargeable at standard diagnostic/service rates. Any additional parts or repairs will be quoted separately before proceeding.</p>
+            </div>
+        </section>
+
         <div class="footer-note">
-            Canadian Fitness Repair — serving Hamilton, Burlington, Oakville, Mississauga & GTA<br>
-            For parts approval, warranty questions (manufacturer only for installation/relocation), or scheduling inquiries, contact us directly.
+            Canadian Fitness Repair — serving Hamilton, Burlington, Oakville, Mississauga &amp; GTA<br>
+            For parts approval, warranty questions, or scheduling inquiries, contact us directly.
         </div>
     </div>
 </div>
