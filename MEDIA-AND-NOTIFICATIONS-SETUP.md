@@ -76,18 +76,22 @@ Firebase / Google Cloud Console (and then redeployed):
 
 ### Current status (last checked 2026-12-18)
 
-- PWA production deployment `dpl_q8darBZAH2RJPzy3bgF8m3LvsccU` is live at
-  `https://admin-dashboard-chi-beryl-35.vercel.app` (home/login/appointments/
-  settings/manifest/SW all return 200; `/serviceAccountKey.json` returns 404;
-  the built client has `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET` baked in as
-  `cfr-tracker.firebasestorage.app`).
+- PWA production deployment `dpl_4KumkeJ7UqJryY8jTWmCKPNANv1C` is live at
+  `https://admin-dashboard-chi-beryl-35.vercel.app` (home/dashboard/sw return
+  200; `/serviceAccountKey.json` returns 404; the built client has
+  `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET` baked in as
+  `cfr-tracker.firebasestorage.app`, `NEXT_PUBLIC_GEOAPIFY_API_KEY`, and
+  `NEXT_PUBLIC_FIREBASE_VAPID_KEY` inlined into the dashboard/shared chunks).
 - Address autocomplete now uses Geoapify (`NEXT_PUBLIC_GEOAPIFY_API_KEY`,
   already set in Vercel Production and `.env.local`); Google Places API (New)
   is no longer used. Appointment and invoice address fields share the same
   component.
-- `NEXT_PUBLIC_FIREBASE_VAPID_KEY` is not set in Vercel yet, so the
-  notification settings page shows the missing-VAPID message until the key is
-  generated and the PWA is redeployed.
+- `NEXT_PUBLIC_FIREBASE_VAPID_KEY` is now set in Vercel Production (87-char
+  public key) and `admin-dashboard/.env.local`, and the current PWA
+  deployment + desktop installer were rebuilt with it embedded. Cloud
+  Messaging API (V1) must still be enabled in Google Cloud / Firebase Console
+  for `getToken` to succeed, and `NEXT_PUBLIC_FIREBASE_VAPID_KEY` is not yet
+  in Preview/Development Vercel environments.
 - Firebase Storage default bucket is not created yet;
   `firebasestorage.googleapis.com` is disabled, and the local service account
   only has read/update permissions (`firebase.projects.get/update`,
@@ -98,9 +102,11 @@ Firebase / Google Cloud Console (and then redeployed):
   `POST /api/test-push` returns 404. Root commit `2de6657` (backend push code,
   rules, this runbook) is not pushed yet; `admin-dashboard` commit `7366724`
   is the deployed frontend.
-- The rebuilt Windows installer (3,665,142 bytes, SHA-256
-  `0093470196515641c91cae4ca94a073e3004b7a32f49ece71c3efcb212f21cd6`) is on
-  the Windows Desktop.
+- The rebuilt Windows installer (3,663,835 bytes, SHA-256
+  `4403913feb502a7e7e4b193243b712b9f87efa8f7c2ad33bb211d33fdac3b32f`) is on
+  the Windows Desktop. Its embedded frontend includes the Geoapify endpoint
+  and the inlined VAPID key (verified in the Rust build artifact and the
+  brotli-compressed asset stream inside `app.exe`).
 
 ---
 
@@ -359,7 +365,7 @@ Status and remaining steps:
 1. **Done:** the file was removed from `public/` and `out/`, `.vercelignore`
    ignores `serviceAccountKey.json` and `*.Zone.Identifier`, and the current
    production deployment
-   (`dpl_q8darBZAH2RJPzy3bgF8m3LvsccU` →
+   (`dpl_4KumkeJ7UqJryY8jTWmCKPNANv1C` →
    `https://admin-dashboard-chi-beryl-35.vercel.app`) returns **404** for
    `/serviceAccountKey.json` and `/public/serviceAccountKey.json`.
 2. **Done:** all 23 old Vercel deployments built while the file existed were
