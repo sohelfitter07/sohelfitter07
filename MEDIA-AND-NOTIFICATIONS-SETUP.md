@@ -98,15 +98,17 @@ Firebase / Google Cloud Console (and then redeployed):
   `storage.buckets.*`, `resourcemanager.projects.get`) — it does **not** have
   `serviceusage.services.enable`, `resourcemanager.projects.setIamPolicy`, or
   `iam.serviceAccountKeys.*`.
-- Render backend still runs the previous code: `GET /api/health` returns 200,
-  `POST /api/test-push` returns 404. Root commit `2de6657` (backend push code,
-  rules, this runbook) is not pushed yet; `admin-dashboard` commit `7366724`
-  is the deployed frontend.
-- The rebuilt Windows installer (3,663,835 bytes, SHA-256
-  `4403913feb502a7e7e4b193243b712b9f87efa8f7c2ad33bb211d33fdac3b32f`) is on
-  the Windows Desktop. Its embedded frontend includes the Geoapify endpoint
-  and the inlined VAPID key (verified in the Rust build artifact and the
-  brotli-compressed asset stream inside `app.exe`).
+- Render backend now runs the push notification code: `POST /api/test-push`
+  returns `success: true` with `devices: 0` at last check (no devices
+  registered yet). Root commits are pushed to `origin/main`;
+  `admin-dashboard` commit `7366724` is the deployed frontend.
+- The rebuilt Windows installer (3,664,507 bytes, SHA-256
+  `8b08b138dffd3e1294ae9bc55b1ace1d6625935cb6b4b08db5c193a4b25de3a0`) is on
+  the Windows Desktop, rebuilt with the current VAPID key from `.env.local`
+  (matches Vercel Production).
+  Its embedded frontend includes the Geoapify endpoint and the inlined VAPID key
+  (verified in the Rust build artifact and the brotli-compressed asset stream
+  inside `app.exe`).
 
 ---
 
