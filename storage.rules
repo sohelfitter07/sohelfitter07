@@ -1,0 +1,34 @@
+rules_version = '2';
+
+// Canadian Fitness Repair — Firebase Storage security rules
+//
+// Default deny. Only signed-in admins (custom claim `admin == true`) may read,
+// upload, replace, or delete appointment media under
+// `appointments/{appointmentId}/...`. Uploads are capped at 55 MB and must be
+// images or videos (the app compresses photos and limits videos to 50 MB).
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.admin == true;
+    }
+
+    match /appointments/{appointmentId}/{fileName} {
+      allow read, delete: if isAdmin();
+
+      allow create, update: if isAdmin()
+        && request.resource.size > 0
+        && request.resource.size < 55 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*')
+          || request.resource.contentType.matches('video/.*')
+        );
+    }
+
+    // Deny everything else by default.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

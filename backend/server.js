@@ -171,6 +171,286 @@ function getFirestore() {
   return firestore;
 }
 
+// ---------------------------------------------------------------------------
+// Admin push notifications (Firebase Cloud Messaging via Admin SDK)
+// ---------------------------------------------------------------------------
+const ADMIN_APP_URL = (
+  process.env.ADMIN_APP_URL ||
+  "https://admin-dashboard-chi-beryl-35.vercel.app"
+).replace(/\/+$/, "");
+const ADMIN_PUSH_DISABLED =
+  String(process.env.DISABLE_ADMIN_PUSH || "").toLowerCase() === "true";
+const STALE_DEVICE_MS = 60 * 24 * 60 * 60 * 1000;
+const FCM_INVALID_TOKEN_CODES = new Set([
+  "messaging/registration-token-not-registered",
+  "messaging/invalid-registration-token",
+  "messaging/invalid-argument",
+  "messaging/unregistered",
+]);
+
+function pushSnippet(value, maxLength = 100) {
+  const text = String(value || "").replace(/\s+/g, " ").trim();
+
+  if (text.length <= maxLength) {
+    return text;
+  }
+
+  return `${text.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+function leadPushBody({ customer, equipment, issue }) {
+  const name = pushSnippet(customer || "Website lead", 60);
+  const equipmentText = pushSnippet(equipment || "Equipment not specified", 60);
+  const issueText = pushSnippet(issue || "", 100);
+  return `${name}: ${equipmentText}${issueText ? ` — ${issueText}` : ""}`;
+}
+
+function replyPushBody({ customer, equipment }, replyText) {
+  const name = pushSnippet(customer || "Customer", 60);
+  const equipmentText = pushSnippet(equipment || "Appointment", 60);
+  const reply = pushSnippet(replyText || "", 100);
+  return `${name}: ${equipmentText}${reply ? ` — ${reply}` : ""}`;
+}
+
+function timestampMillis(value) {
+  if (!value) {
+    return 0;
+  }
+
+  if (typeof value === "number") {
+    return value;
+  }
+
+  if (typeof value.toMillis === "function") {
+    return value.toMillis();
+  }
+
+  if (typeof value.toDate === "function") {
+    return value.toDate().getTime();
+  }
+
+  if (typeof value === "string" || value instanceof Date) {
+    const parsed = new Date(value).getTime();
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+
+  return 0;
+}
+
+async function activeAdminDeviceDocs() {
+  const snapshot = await getFirestore()
+    .collection("admin_devices")
+    .where("active", "==", true)
+    .get();
+  const now = Date.now();
+  const devices = [];
+
+  for (const document of snapshot.docs) {
+    const data = document.data() || {};
+    const token = typeof data.fcmToken === "string" ? data.fcmToken.trim() : "";
+
+    if (!token) {
+      continue;
+    }
+
+    let recent = Math.max(
+      timestampMillis(data.lastSeenAt),
+      timestampMillis(data.updatedAt),
+      timestampMillis(data.createdAt),
+    );
+    const registeredAt = timestampMillis(data.createdAt);
+
+    // Older documents did not record lastSeenAt. A document created 60+ days
+    // ago with no check-in is stale; a brand-new registration is not.
+    if (recent === 0 && registeredAt === 0) {
+      recent = now;
+    }
+
+    if (recent > 0 && now - recent > STALE_DEVICE_MS) {
+      // A device that has not checked in for two months is stale; deactivate
+      // it so future sends do not touch the dead token.
+      void document.ref
+        .update({
+          active: false,
+          staleAt: admin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        })
+        .catch(() => undefined);
+      continue;
+    }
+
+    devices.push({
+      token,
+      ref: document.ref,
+      uid: typeof data.uid === "string" ? data.uid.trim() : "",
+    });
+  }
+
+  // Verify the owning Firebase account is still an enabled admin before
+  // sending anything. A device that was demoted or deleted is deactivated.
+  const accountCache = new Map();
+
+  for (const device of devices) {
+    if (!device.uid) {
+      device.allowed = false;
+      continue;
+    }
+
+    if (!accountCache.has(device.uid)) {
+      try {
+        const user = await admin.auth().getUser(device.uid);
+        accountCache.set(device.uid, {
+          allowed: !user.disabled && user.customClaims?.admin === true,
+          definitive: true,
+        });
+      } catch (error) {
+        accountCache.set(device.uid, {
+          allowed: false,
+          definitive: error?.code === "auth/user-not-found",
+        });
+        console.warn(
+          `[PUSH] Could not verify admin account ${device.uid}:`,
+          error?.code || error?.message || error
+        );
+      }
+    }
+
+    const state = accountCache.get(device.uid);
+    device.allowed = state.allowed;
+
+    if (!state.allowed && state.definitive) {
+      void device.ref
+        .update({
+          active: false,
+          deactivatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          deactivatedReason: "not-admin",
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  return devices.filter((device) => device.allowed);
+}
+
+/**
+ * Sends a notification to every active admin device. The notification data
+ * carries appointmentId + url so tapping the push opens that appointment.
+ * Invalid FCM tokens returned by the service are deleted automatically.
+ */
+async function sendAdminPush({ title, body, appointmentId = "", eventType = "update" }) {
+  const summary = { devices: 0, sent: 0, failed: 0, skipped: false };
+
+  if (ADMIN_PUSH_DISABLED) {
+    summary.skipped = true;
+    return summary;
+  }
+
+  let devices;
+
+  try {
+    devices = await activeAdminDeviceDocs();
+  } catch (error) {
+    console.error("[PUSH] Could not load admin devices:", error.message || error);
+    summary.skipped = true;
+    return summary;
+  }
+
+  summary.devices = devices.length;
+
+  if (devices.length === 0) {
+    console.log("[PUSH] No active admin devices registered; skipping");
+    return summary;
+  }
+
+  const link = `${ADMIN_APP_URL}/appointments/${
+    appointmentId ? `?appointment=${encodeURIComponent(appointmentId)}` : ""
+  }`;
+  const safeTitle = String(title || "CFR Admin");
+  const safeBody = String(body || "You have a new update.");
+  const data = {
+    title: safeTitle,
+    body: safeBody,
+    appointmentId: String(appointmentId || ""),
+    eventType: String(eventType || "update"),
+    url: link,
+    tag: `cfr-${eventType || "update"}-${appointmentId || "app"}`,
+  };
+  const icon = `${ADMIN_APP_URL}/icons/icon-192x192.png`;
+  const badge = `${ADMIN_APP_URL}/icons/icon-96x96.png`;
+
+  // FCM multicast accepts at most 500 tokens per request.
+  for (let offset = 0; offset < devices.length; offset += 500) {
+    const chunk = devices.slice(offset, offset + 500);
+    const message = {
+      tokens: chunk.map((device) => device.token),
+      notification: { title: safeTitle, body: safeBody },
+      data,
+      webpush: {
+        headers: {
+          Urgency: "high",
+          TTL: "86400",
+        },
+        fcmOptions: { link },
+        notification: {
+          icon,
+          badge,
+          tag: data.tag,
+        },
+      },
+    };
+
+    try {
+      const response = await admin.messaging().sendEachForMulticast(message);
+      summary.sent += response.successCount;
+      summary.failed += response.failureCount;
+
+      const invalidRefs = new Map();
+
+      (response.responses || []).forEach((result, index) => {
+        if (result.success) {
+          return;
+        }
+
+        const code = result.error?.code || "unknown";
+        const device = chunk[index];
+
+        if (device && FCM_INVALID_TOKEN_CODES.has(code)) {
+          invalidRefs.set(device.ref.path, device.ref);
+        } else {
+          console.warn(
+            `[PUSH] Delivery failed (${code}) for admin device ${device?.ref.id || "unknown"}`
+          );
+        }
+      });
+
+      if (invalidRefs.size > 0) {
+        await Promise.all(
+          [...invalidRefs.values()].map((reference) =>
+            reference.delete().catch((error) => {
+              console.warn(
+                "[PUSH] Could not delete stale admin device:",
+                error.message || error
+              );
+            })
+          )
+        );
+        console.log(
+          `[PUSH] Removed ${invalidRefs.size} stale admin device token(s)`
+        );
+      }
+    } catch (error) {
+      summary.failed += chunk.length;
+      console.error("[PUSH] FCM send failed:", error.message || error);
+    }
+  }
+
+  console.log(
+    `[PUSH] ${safeTitle} -> sent=${summary.sent} failed=${summary.failed} devices=${summary.devices}`
+  );
+  return summary;
+}
+
 function escapeHtml(value) {
   return String(value)
     .replace(/&/g, "&amp;")
@@ -1546,6 +1826,25 @@ app.post(
       console.log(
         `[📥 ${isContact ? "CONTACT" : "QUOTE"} LEAD] ${name} (${phone}) -> appointments/${docRef.id}`
       );
+
+      // Push is fire-and-forget so the website form still succeeds if FCM is
+      // temporarily unavailable or no admin device is registered.
+      void sendAdminPush({
+        title: isContact ? "New contact request" : "New quote request",
+        body: leadPushBody({
+          customer: name,
+          equipment,
+          issue,
+        }),
+        appointmentId: docRef.id,
+        eventType: "new-lead",
+      }).catch((pushError) => {
+        console.error(
+          "[PUSH] New lead push failed:",
+          pushError.message || pushError
+        );
+      });
+
       res.status(200).json({ success: true, id: docRef.id });
     } catch (error) {
       console.error("Quote request creation error:", error);
@@ -1553,6 +1852,38 @@ app.post(
     }
   }
 );
+
+// ✅ Admin push test endpoint (signed-in admin or desktop X-API-KEY)
+app.post("/api/test-push", requireEmailAccess, async (req, res) => {
+  const body = req.body || {};
+  const title =
+    typeof body.title === "string" && body.title.trim()
+      ? body.title.trim()
+      : "Test notification";
+  const message =
+    typeof body.body === "string" && body.body.trim()
+      ? body.body.trim()
+      : "Test notification from CFR Admin — new lead and reply alerts are working.";
+  const appointmentId =
+    typeof body.appointmentId === "string" ? body.appointmentId.trim() : "";
+
+  try {
+    const summary = await sendAdminPush({
+      title,
+      body: message,
+      appointmentId,
+      eventType: "test",
+    });
+
+    return res.status(200).json({ success: true, ...summary });
+  } catch (error) {
+    console.error("[PUSH] Test push failed:", error);
+    return res.status(500).json({
+      success: false,
+      error: "Failed to send test notification",
+    });
+  }
+});
 
 // ✅ SMS notification endpoint (using email-to-SMS)
 app.post("/api/send-sms", async (req, res) => {
@@ -1753,6 +2084,30 @@ app.post("/api/gmail-webhook", async (req, res) => {
         `[📨 ${direction.toUpperCase()} EMAIL] ${parsed.fromAddress} -> appointments/${appointment.id}` +
           (nextStatus ? ` (status -> ${nextStatus})` : "")
       );
+
+      // Only a newly stored inbound customer reply alerts the admin. Our own
+      // outbound mail and duplicate Pub/Sub deliveries are ignored.
+      if (direction === "inbound") {
+        const appointmentData = appointment.data() || {};
+
+        void sendAdminPush({
+          title: "Customer replied to quote",
+          body: replyPushBody(
+            {
+              customer: appointmentData.customer,
+              equipment: appointmentData.equipment,
+            },
+            parsed.cleanBody || parsed.body
+          ),
+          appointmentId: appointment.id,
+          eventType: "customer-reply",
+        }).catch((pushError) => {
+          console.error(
+            "[PUSH] Customer reply push failed:",
+            pushError.message || pushError
+          );
+        });
+      }
     }
 
     return res.status(200).json({ success: true });
@@ -1877,6 +2232,25 @@ app.post("/api/sync-missed-emails", requireEmailApiKey, async (req, res) => {
         console.log(
           `[📥 MISSED EMAIL SYNC] ${lead.name} (${lead.phone || lead.email}) -> appointments/${docRef.id} (${lead.status})`
         );
+
+        void sendAdminPush({
+          title:
+            lead.type === "contact"
+              ? "New contact request"
+              : "New quote request",
+          body: leadPushBody({
+            customer: lead.name,
+            equipment: lead.equipment,
+            issue: lead.issue,
+          }),
+          appointmentId: docRef.id,
+          eventType: "new-lead",
+        }).catch((pushError) => {
+          console.error(
+            "[PUSH] Missed-lead sync push failed:",
+            pushError.message || pushError
+          );
+        });
       } catch (error) {
         failed += 1;
         results.push({
@@ -1925,6 +2299,7 @@ app.listen(port, () => {
   console.log(`- POST /api/send-email`);
   console.log(`- POST /api/quote-request`);
   console.log(`- POST /api/send-sms`);
+  console.log(`- POST /api/test-push`);
   console.log(`- POST /api/gmail-webhook`);
   console.log(`- POST /api/sync-missed-emails`);
 });
@@ -1936,4 +2311,7 @@ module.exports = {
   findOriginalEnquiryThread,
   findLeadAppointment,
   linkAppointmentThread,
+  sendAdminPush,
+  leadPushBody,
+  replyPushBody,
 };
