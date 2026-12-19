@@ -282,7 +282,7 @@ Required Production environment variables:
 | `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET` | **`cfr-tracker.firebasestorage.app`** (updated) |
 | `NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID` | Existing sender id (optional) |
 | `NEXT_PUBLIC_FIREBASE_VAPID_KEY` | **New public key from Cloud Messaging** |
-| `NEXT_PUBLIC_GEOAPIFY_API_KEY` / `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | Existing address autocomplete config |
+| `NEXT_PUBLIC_GEOAPIFY_API_KEY` | Geoapify Address Autocomplete key (optional; manual entry works without it; keep this Vercel Production env var and in `.env.local` for desktop builds) |
 | `NEXT_PUBLIC_GOOGLE_CLIENT_ID` / `NEXT_PUBLIC_GOOGLE_CLIENT_SECRET` | Only needed for desktop Gmail OAuth builds |
 
 Deploy: `cd admin-dashboard && npm run build && npx vercel --prod --yes`
