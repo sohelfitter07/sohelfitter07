@@ -67,9 +67,36 @@ Firebase / Google Cloud Console (and then redeployed):
    `NEXT_PUBLIC_FIREBASE_VAPID_KEY` in Vercel Production + `.env.local`.
 3. **Deploy the backend to Render** (or push the root repo so Render
    auto-deploys) and set its environment variables.
-4. **Rotate the exposed Firebase service-account key** and remove old Vercel
-   deployments that still serve it. See “Security: exposed service account
-   key” below.
+4. **Rotate the exposed Firebase service-account key** in Google Cloud IAM and
+   update Render. The old Vercel deployments that served the leaked file have
+   already been deleted and the current deployment returns 404 (see
+   “Security: exposed service account key” below).
+
+---
+
+### Current status (last checked 2026-12-18)
+
+- PWA production deployment `dpl_GzMVhTE2AJKpUPt8FwLVVrUvg4C9` is live at
+  `https://admin-dashboard-chi-beryl-35.vercel.app` (home/login/appointments/
+  settings/manifest/SW all return 200; `/serviceAccountKey.json` returns 404;
+  the built client has `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET` baked in as
+  `cfr-tracker.firebasestorage.app`).
+- `NEXT_PUBLIC_FIREBASE_VAPID_KEY` is not set in Vercel yet, so the
+  notification settings page shows the missing-VAPID message until the key is
+  generated and the PWA is redeployed.
+- Firebase Storage default bucket is not created yet;
+  `firebasestorage.googleapis.com` is disabled, and the local service account
+  only has read/update permissions (`firebase.projects.get/update`,
+  `storage.buckets.*`, `resourcemanager.projects.get`) — it does **not** have
+  `serviceusage.services.enable`, `resourcemanager.projects.setIamPolicy`, or
+  `iam.serviceAccountKeys.*`.
+- Render backend still runs the previous code: `GET /api/health` returns 200,
+  `POST /api/test-push` returns 404. Root commit `2de6657` (backend push code,
+  rules, this runbook) is not pushed yet; `admin-dashboard` commit `7c504ef`
+  is the deployed frontend.
+- The rebuilt Windows installer (3,665,083 bytes, SHA-256
+  `ed95e3c4261cb3319d85344fb8de6db7b621e262502462407d7d57912ade6065`) is on
+  the Windows Desktop.
 
 ---
 
@@ -321,24 +348,32 @@ The file `serviceAccountKey.json` was accidentally present in
 `admin-dashboard/public/` and `out/` and was publicly served at
 `https://admin-dashboard-chi-beryl-35.vercel.app/serviceAccountKey.json`
 (key id `539737dc401769c642e78b1d3bf97ed6495622e5`, service account
-`firebaseadminsdk-fbsvc@cfr-tracker.iam.gserviceaccount.com`).
+`firebase-adminsdk-fbsvc@cfr-tracker.iam.gserviceaccount.com`).
 
-Actions required:
+Status and remaining steps:
 
-1. The file has been removed from `public/` and `out/`; a fresh Vercel
-   production deployment must be verified to return 404.
-2. Delete old Vercel deployments that were built while the file existed
-   (`vercel ls`, then `vercel remove <deployment-url> --yes`). Old deployment
-   URLs stay online until removed.
-3. **Rotate the key** in Google Cloud Console → IAM & Admin → Service Accounts
-   → `firebaseadminsdk-fbsvc@cfr-tracker.iam.gserviceaccount.com` → Keys →
-   delete key `539737dc401769c642e78b1d3bf97ed6495622e5` (or create a
-   replacement key first, update Render's `FIREBASE_SERVICE_ACCOUNT_JSON` /
-   `FIREBASE_*` vars, redeploy Render, then delete the old key).
-4. Confirm the old key can no longer obtain an OAuth token.
+1. **Done:** the file was removed from `public/` and `out/`, `.vercelignore`
+   ignores `serviceAccountKey.json` and `*.Zone.Identifier`, and the current
+   production deployment
+   (`dpl_GzMVhTE2AJKpUPt8FwLVVrUvg4C9` →
+   `https://admin-dashboard-chi-beryl-35.vercel.app`) returns **404** for
+   `/serviceAccountKey.json` and `/public/serviceAccountKey.json`.
+2. **Done:** all 23 old Vercel deployments built while the file existed were
+   removed; only the current production deployment remains. The modern CLI
+   syntax is `vercel remove <deployment-id> --confirm-name <deployment-id> --safe`.
+   Check with `vercel ls` if older deployments are ever restored or recreated.
+3. **Still required — rotate the key** in Google Cloud Console → IAM & Admin →
+   Service Accounts → `firebase-adminsdk-fbsvc@cfr-tracker.iam.gserviceaccount.com`
+   → Keys → create a replacement key first, then delete key
+   `539737dc401769c642e78b1d3bf97ed6495622e5`. The current service account does
+   not have `iam.serviceAccountKeys.*` or `serviceusage.services.enable`
+   permissions, so this cannot be done from the local key.
+4. **Still required:** update Render's `FIREBASE_SERVICE_ACCOUNT_JSON` /
+   `FIREBASE_*` variables with the new key, redeploy Render, and confirm the
+   old key can no longer obtain an OAuth token.
 5. Keep the local working copy `admin-dashboard/serviceAccountKey.json`
-   out of Git (root `.gitignore` already ignores it) and ideally replace it
-   with the new key only on machines that need admin scripts.
+   out of Git (root `.gitignore` already ignores it). Replace it with the
+   new key, or delete it from machines that do not need admin scripts.
 
 ---
 
