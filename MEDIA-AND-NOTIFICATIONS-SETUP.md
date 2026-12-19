@@ -76,11 +76,15 @@ Firebase / Google Cloud Console (and then redeployed):
 
 ### Current status (last checked 2026-12-18)
 
-- PWA production deployment `dpl_GzMVhTE2AJKpUPt8FwLVVrUvg4C9` is live at
+- PWA production deployment `dpl_q8darBZAH2RJPzy3bgF8m3LvsccU` is live at
   `https://admin-dashboard-chi-beryl-35.vercel.app` (home/login/appointments/
   settings/manifest/SW all return 200; `/serviceAccountKey.json` returns 404;
   the built client has `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET` baked in as
   `cfr-tracker.firebasestorage.app`).
+- Address autocomplete now uses Geoapify (`NEXT_PUBLIC_GEOAPIFY_API_KEY`,
+  already set in Vercel Production and `.env.local`); Google Places API (New)
+  is no longer used. Appointment and invoice address fields share the same
+  component.
 - `NEXT_PUBLIC_FIREBASE_VAPID_KEY` is not set in Vercel yet, so the
   notification settings page shows the missing-VAPID message until the key is
   generated and the PWA is redeployed.
@@ -92,10 +96,10 @@ Firebase / Google Cloud Console (and then redeployed):
   `iam.serviceAccountKeys.*`.
 - Render backend still runs the previous code: `GET /api/health` returns 200,
   `POST /api/test-push` returns 404. Root commit `2de6657` (backend push code,
-  rules, this runbook) is not pushed yet; `admin-dashboard` commit `7c504ef`
+  rules, this runbook) is not pushed yet; `admin-dashboard` commit `7366724`
   is the deployed frontend.
-- The rebuilt Windows installer (3,665,083 bytes, SHA-256
-  `ed95e3c4261cb3319d85344fb8de6db7b621e262502462407d7d57912ade6065`) is on
+- The rebuilt Windows installer (3,665,142 bytes, SHA-256
+  `0093470196515641c91cae4ca94a073e3004b7a32f49ece71c3efcb212f21cd6`) is on
   the Windows Desktop.
 
 ---
@@ -355,7 +359,7 @@ Status and remaining steps:
 1. **Done:** the file was removed from `public/` and `out/`, `.vercelignore`
    ignores `serviceAccountKey.json` and `*.Zone.Identifier`, and the current
    production deployment
-   (`dpl_GzMVhTE2AJKpUPt8FwLVVrUvg4C9` →
+   (`dpl_q8darBZAH2RJPzy3bgF8m3LvsccU` →
    `https://admin-dashboard-chi-beryl-35.vercel.app`) returns **404** for
    `/serviceAccountKey.json` and `/public/serviceAccountKey.json`.
 2. **Done:** all 23 old Vercel deployments built while the file existed were
