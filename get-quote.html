@@ -896,6 +896,24 @@
           display: none;
           margin-top: 4px;
         }
+        .lead-sync-error {
+          display: none;
+          max-width: 700px;
+          margin: 24px auto 0;
+          padding: 16px 20px;
+          border: 1px solid rgba(255, 119, 89, 0.6);
+          border-radius: 12px;
+          background: rgba(255, 119, 89, 0.12);
+          color: #ffe4d6;
+          font-size: 0.95rem;
+          line-height: 1.5;
+          text-align: center;
+        }
+        .lead-sync-error a {
+          color: inherit;
+          text-decoration: underline;
+          font-weight: 600;
+        }
         .success-wrapper {
           max-width: 700px;
           margin: 40px auto;
@@ -1600,6 +1618,13 @@
             </p>
           </div>
 
+          <div class="lead-sync-error" id="leadSyncError" role="alert">
+            <strong>We couldn't save your request on our server.</strong><br />
+            Please try submitting again, or call
+            <a href="tel:+12899257239">(289) 925-7239</a> so we can book it
+            for you.
+          </div>
+
           <div
             class="success-wrapper"
             id="successMessage"
@@ -2159,7 +2184,7 @@
         // Hidden field that only bots fill in. Real visitors never see it.
         const honeypot = document.createElement("input");
         honeypot.type = "text";
-        honeypot.name = "website";
+        honeypot.name = "cfr_hp_7f3a9c";
         honeypot.id = "cfr-honeypot";
         honeypot.tabIndex = -1;
         honeypot.autocomplete = "off";
@@ -2682,51 +2707,101 @@
           saveFormState();
         });
     
-        // ========== LEAD SYNC (silent, never blocks the EmailJS flow) ==========
-        async function sendLeadToBackend() {
-          try {
-            const name = [
-              document.getElementById("firstName").value.trim(),
-              document.getElementById("lastName").value.trim(),
-            ].filter(Boolean).join(" ");
+        // ========== LEAD SYNC (runs alongside EmailJS; failures are surfaced) ==========
+        // CFR_LEAD_SYNC_START
+        const leadSyncError = document.getElementById("leadSyncError");
 
-            const equipment = [
-              typeSelect.value,
-              brandSelect.value === "Other"
-                ? manualBrandInput.value.trim()
-                : brandSelect.value,
-              modelSelect.value === "Other" || modelSelect.style.display === "none"
-                ? manualModelInput.value.trim()
-                : modelSelect.value,
-            ].filter(Boolean).join(" ");
+        function buildLeadPayload() {
+          const name = [
+            document.getElementById("firstName").value.trim(),
+            document.getElementById("lastName").value.trim(),
+          ].filter(Boolean).join(" ");
 
-            const address = [
-              document.getElementById("address").value.trim(),
-              document.getElementById("city").value,
-              document.getElementById("postal").value.trim(),
-            ].filter(Boolean).join(", ");
+          const equipment = [
+            typeSelect.value,
+            brandSelect.value === "Other"
+              ? manualBrandInput.value.trim()
+              : brandSelect.value,
+            modelSelect.value === "Other" || modelSelect.style.display === "none"
+              ? manualModelInput.value.trim()
+              : modelSelect.value,
+          ].filter(Boolean).join(" ");
 
-            await fetch("https://cfr-backend-1.onrender.com/api/quote-request", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "X-Form-Key": CFR_FORM_KEY,
-              },
-              body: JSON.stringify({
-                name,
-                phone: document.getElementById("contactNumber").value.trim(),
-                email: document.getElementById("email").value.trim(),
-                address,
-                equipment,
-                issue: document.getElementById("description").value.trim(),
-                formType: "quote",
-                website: honeypot.value,
-              }),
-            });
-          } catch (error) {
-            console.warn("Lead sync failed (EmailJS submission unaffected):", error);
-          }
+          const address = [
+            document.getElementById("address").value.trim(),
+            document.getElementById("city").value,
+            document.getElementById("postal").value.trim(),
+          ].filter(Boolean).join(", ");
+
+          return {
+            name,
+            phone: document.getElementById("contactNumber").value.trim(),
+            email: document.getElementById("email").value.trim(),
+            address,
+            equipment,
+            issue: document.getElementById("description").value.trim(),
+            formType: "quote",
+            "cfr_hp_7f3a9c": honeypot.value,
+          };
         }
+
+        async function sendLeadToBackend() {
+          const payload = buildLeadPayload();
+          let lastError = null;
+
+          for (let attempt = 1; attempt <= 2; attempt += 1) {
+            try {
+              const response = await fetch(
+                "https://cfr-backend-1.onrender.com/api/quote-request",
+                {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "X-Form-Key": CFR_FORM_KEY,
+                  },
+                  body: JSON.stringify(payload),
+                  keepalive: true,
+                }
+              );
+
+              if (!response.ok) {
+                let detail = "";
+                try {
+                  const data = await response.json();
+                  if (data && data.error) detail = `: ${data.error}`;
+                } catch (_) {}
+                throw new Error(
+                  `Lead sync failed with HTTP ${response.status}${detail}`
+                );
+              }
+
+              return response;
+            } catch (error) {
+              lastError = error;
+              console.warn(`Lead sync attempt ${attempt} of 2 failed:`, error);
+            }
+          }
+
+          throw lastError || new Error("Lead sync failed");
+        }
+
+        function showLeadSyncError(error) {
+          console.error(
+            "Lead sync failed; the request was not saved on the server:",
+            error
+          );
+          if (!leadSyncError) return;
+          leadSyncError.style.display = "block";
+          leadSyncError.scrollIntoView?.({
+            behavior: "smooth",
+            block: "center",
+          });
+        }
+
+        function hideLeadSyncError() {
+          if (leadSyncError) leadSyncError.style.display = "none";
+        }
+        // CFR_LEAD_SYNC_END
     
         // Form submission
         quoteForm.addEventListener("submit", function (e) {
@@ -2747,16 +2822,38 @@
           submitButton.disabled = true;
           loadingOverlay.style.display = "flex";
     
-          // Fire-and-forget lead sync; EmailJS below is unchanged.
-          sendLeadToBackend();
-    
-          emailjs
-            .sendForm("service_15f1fcs", "template_pq3tpbe", quoteForm)
-            .then(() => {
+          // Save the lead and send the notification email. Success is shown
+          // only when both complete so a lost lead is never reported as saved.
+          hideLeadSyncError();
+
+          const leadSyncPromise = sendLeadToBackend().then(
+            () => ({ ok: true }),
+            (error) => ({ ok: false, error })
+          );
+
+          const emailPromise = emailjs.sendForm(
+            "service_15f1fcs",
+            "template_pq3tpbe",
+            quoteForm
+          );
+
+          Promise.allSettled([leadSyncPromise, emailPromise]).then(
+            ([leadResult, emailResult]) => {
               loadingOverlay.style.display = "none";
-              successMessage.style.display = "block";
               submitButton.innerHTML = originalButtonHTML;
               submitButton.disabled = false;
+
+              if (emailResult.status !== "fulfilled") {
+                alert("Submission failed. Please try again.");
+                return;
+              }
+
+              if (!leadResult.value.ok) {
+                showLeadSyncError(leadResult.value.error);
+                return;
+              }
+
+              successMessage.style.display = "block";
               
               // Confetti celebration
               triggerConfetti();
@@ -2806,13 +2903,8 @@
               setTimeout(() => {
                 successMessage.scrollIntoView({ behavior: "smooth", block: "center" });
               }, 200);
-            })
-            .catch(() => {
-              loadingOverlay.style.display = "none";
-              submitButton.innerHTML = originalButtonHTML;
-              submitButton.disabled = false;
-              alert("Submission failed. Please try again.");
-            });
+            }
+          );
         });
     
         // New request button
@@ -2820,6 +2912,7 @@
           newRequestBtn.addEventListener("click", () => {
             quoteForm.reset();
             clearErrors();
+            hideLeadSyncError();
             quoteForm.style.display = "grid";
             successMessage.style.display = "none";
             populateBrands();

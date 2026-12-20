@@ -5,7 +5,7 @@ require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 const crypto = require("crypto");
 const express = require("express");
 const cors = require("cors");
-const rateLimit = require("express-rate-limit");
+const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const admin = require("firebase-admin");
 const gmailService = require("./services/gmailService");
 const { parseEmailLead, detectReplyIntent } = require("./services/leadEmailParser");
@@ -1084,6 +1084,161 @@ async function findLeadAppointment(lead, cache) {
   return ranked.length === 1 ? { id: ranked[0][0], data: ranked[0][1] } : null;
 }
 
+/** Returns a recent lead with the same name plus email or phone, if any. */
+async function findRecentDuplicateLead(
+  lead,
+  { windowMs = 60 * 60 * 1000 } = {}
+) {
+  const appointments = getFirestore().collection("appointments");
+  const email = normalizeEmail(lead.email);
+  const phone = phoneKey(lead.phone);
+  const candidates = new Map();
+
+  if (email) {
+    const variants = [...new Set([String(lead.email).trim(), email])].filter(
+      Boolean
+    );
+    const snapshot = await appointments
+      .where("email", "in", variants.slice(0, 10))
+      .limit(25)
+      .get();
+    snapshot.docs.forEach((doc) => candidates.set(doc.id, doc.data() || {}));
+  }
+
+  if (phone) {
+    const variants = [
+      ...new Set([String(lead.phone).trim(), digitsOnly(lead.phone), phone]),
+    ].filter(Boolean);
+    const snapshot = await appointments
+      .where("phone", "in", variants.slice(0, 10))
+      .limit(25)
+      .get();
+    snapshot.docs.forEach((doc) => candidates.set(doc.id, doc.data() || {}));
+  }
+
+  const cutoff = Date.now() - windowMs;
+
+  for (const [id, data] of candidates) {
+    if (isSameLead(data, lead) && appointmentTimestamp(data) >= cutoff) {
+      return { id, data };
+    }
+  }
+
+  return null;
+}
+
+/** Finds an appointment already linked to the same source email/thread. */
+async function findAppointmentBySourceEmail({
+  messageId = "",
+  rfcMessageId = "",
+  threadId = "",
+} = {}) {
+  const appointments = getFirestore().collection("appointments");
+  const candidates = new Map();
+  const addDocs = (snapshot) =>
+    snapshot.docs.forEach((doc) => candidates.set(doc.id, doc));
+
+  if (messageId) {
+    addDocs(
+      await appointments
+        .where("sourceEmailMessageId", "==", messageId)
+        .limit(5)
+        .get()
+    );
+  }
+
+  if (rfcMessageId) {
+    addDocs(
+      await appointments
+        .where("sourceEmailMessageIdHeader", "==", rfcMessageId)
+        .limit(5)
+        .get()
+    );
+  }
+
+  if (threadId) {
+    addDocs(
+      await appointments
+        .where("gmailThreadId", "==", threadId)
+        .limit(5)
+        .get()
+    );
+    addDocs(
+      await appointments
+        .where("gmailThreadIds", "array-contains", threadId)
+        .limit(5)
+        .get()
+    );
+  }
+
+  const found = [...candidates.values()][0];
+  return found ? { id: found.id, data: found.data() || {} } : null;
+}
+
+/** Creates a quote/contact appointment from a parsed website lead email. */
+async function createAppointmentFromEmail({
+  lead,
+  parsed = {},
+  messageId = "",
+  createdBy = "gmail-sync",
+  receivedAt = new Date(),
+}) {
+  const docRef = await getFirestore().collection("appointments").add({
+    customer: lead.name,
+    phone: lead.phone,
+    email: lead.email,
+    carrier: "",
+    equipment: lead.equipment,
+    houseAddress: lead.address,
+    distanceFromShopKm: 0,
+    date: receivedAt,
+    basePrice: 0,
+    price: 0,
+    taxRate: 0.13,
+    issue: lead.issue,
+    status: lead.status,
+    repair_notes: "",
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdBy,
+    confirmationSent: false,
+    confirmationSentAt: null,
+    lastStatusSent: "",
+    lastAttemptStatus: "",
+    reminderEnabled: false,
+    needsResend: false,
+    gmailThreadId: parsed.threadId || "",
+    gmailThreadIds: parsed.threadId ? [parsed.threadId] : [],
+    sourceEmailMessageId: parsed.messageId || messageId,
+    sourceEmailMessageIdHeader: parsed.rfcMessageId || "",
+    sourceEmailSubject: parsed.subject || "",
+  });
+
+  return docRef;
+}
+
+function receivedAtFromMessage(message) {
+  const sentAt = Number(message?.internalDate);
+  return Number.isFinite(sentAt) && sentAt > 0 ? new Date(sentAt) : new Date();
+}
+
+function pushNewLead({ lead, appointmentId, label = "New lead" }) {
+  void sendAdminPush({
+    title: lead.type === "contact" ? "New contact request" : "New quote request",
+    body: leadPushBody({
+      customer: lead.name,
+      equipment: lead.equipment,
+      issue: lead.issue,
+    }),
+    appointmentId,
+    eventType: "new-lead",
+  }).catch((pushError) => {
+    console.error(
+      `[PUSH] ${label} push failed:`,
+      pushError.message || pushError
+    );
+  });
+}
+
 /** Persists the Gmail thread + original enquiry identifiers on an appointment. */
 async function linkAppointmentThread(ref, data, link) {
   if (!ref || !link?.threadId) {
@@ -1375,7 +1530,9 @@ app.use(express.json({ limit: "15mb" }));
 
 // Render terminates HTTPS in front of the app, so req.ip needs the forwarded
 // address to rate-limit the real visitor instead of the proxy.
-app.set("trust proxy", 1);
+// Cloudflare sits in front of Render, so requests pass through two proxies.
+// Trust both hops so req.ip resolves to the visitor instead of an edge node.
+app.set("trust proxy", 2);
 
 // ================ PUBLIC FORM PROTECTION ================
 // Only the public website may call the lead endpoint from a browser.
@@ -1396,12 +1553,37 @@ function requireFormOrigin(req, res, next) {
   return res.status(403).json({ success: false, error: "Origin not allowed" });
 }
 
-// 10 submissions per IP per 10 minutes. Real traffic is about 5 a day.
+// Behind Cloudflare the real visitor IP is in CF-Connecting-IP. Fall back to
+// Express's req.ip (now that both proxy hops are trusted) for direct calls.
+function getClientIp(req) {
+  const cfConnectingIp = req.get("cf-connecting-ip");
+
+  if (typeof cfConnectingIp === "string" && cfConnectingIp.trim()) {
+    return cfConnectingIp.trim();
+  }
+
+  return req.ip || req.socket?.remoteAddress || "";
+}
+
+// 10 submissions per visitor IP per 10 minutes. Real traffic is about 5 a day.
 const formRateLimit = rateLimit({
   windowMs: 10 * 60 * 1000,
   limit: 10,
   standardHeaders: "draft-7",
   legacyHeaders: false,
+  keyGenerator: (req) => {
+    const ip = getClientIp(req);
+    return ip ? ipKeyGenerator(ip) : "unknown";
+  },
+  handler: (req, res, next, options) => {
+    console.warn(
+      `[RATE LIMIT] 429 ${req.method} ${req.originalUrl} ip=${getClientIp(
+        req
+      )} origin=${req.get("origin") || "-"}`
+    );
+    res.set("Retry-After", String(Math.ceil(options.windowMs / 1000)));
+    res.status(options.statusCode).json(options.message);
+  },
   message: {
     success: false,
     error: "Too many requests. Please try again later.",
@@ -1409,6 +1591,11 @@ const formRateLimit = rateLimit({
 });
 
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
+// Hidden anti-spam field. Forms now send the non-autofillable key; "website"
+// stays accepted so cached copies of the older pages keep working.
+const HONEYPOT_FIELD = "cfr_hp_7f3a9c";
+const HONEYPOT_FIELDS = [HONEYPOT_FIELD, "website"];
 
 const ALLOWED_LEAD_FIELDS = new Set([
   "name",
@@ -1419,7 +1606,8 @@ const ALLOWED_LEAD_FIELDS = new Set([
   "issue",
   "message", // older forms may still send this instead of issue
   "formType",
-  "website", // honeypot field added by the forms
+  HONEYPOT_FIELD,
+  "website", // legacy honeypot field
 ]);
 
 function cleanLeadText(value, maxLength) {
@@ -1777,7 +1965,10 @@ app.post(
 
     // Hidden field on the website forms. People never see it, so any value
     // means a bot filled it in. Pretend it worked so the bot does not retry.
-    if (typeof body.website === "string" && body.website.trim() !== "") {
+    const honeypotValue = HONEYPOT_FIELDS.map((field) => body[field]).find(
+      (value) => typeof value === "string" && value.trim() !== ""
+    );
+    if (honeypotValue !== undefined) {
       console.log("[🛑 SPAM] Honeypot field was filled; lead discarded.");
       return res.status(200).json({ success: true });
     }
@@ -1797,6 +1988,25 @@ app.post(
 
     try {
       const db = getFirestore();
+
+      // The Gmail fallback can create the appointment before a slow form save
+      // finishes. Treat a matching lead from the last hour as the same request.
+      const recentDuplicate = await findRecentDuplicateLead({
+        name,
+        phone,
+        email,
+      });
+
+      if (recentDuplicate) {
+        console.log(
+          `[📥 ${isContact ? "CONTACT" : "QUOTE"} LEAD] Skipped duplicate ${name} (${email || phone}) -> appointments/${recentDuplicate.id}`
+        );
+        return res.status(200).json({
+          success: true,
+          id: recentDuplicate.id,
+          duplicate: true,
+        });
+      }
 
       const docRef = await db.collection("appointments").add({
         customer: name,
@@ -1953,9 +2163,9 @@ app.post("/api/gmail-webhook", async (req, res) => {
     const parsed = parseInboundEmail(message);
 
     // Website lead notifications (EmailJS) are sent from/to the business
-    // mailbox, with the customer only in Reply-To/body. Match them to the
-    // appointment created by the form and store the enquiry's Gmail thread and
-    // RFC Message-ID before the first quote is sent.
+    // mailbox, with the customer only in Reply-To/body. Link them to the
+    // appointment created by the form, or create it here when the form's
+    // fire-and-forget save never landed.
     if (LEAD_NOTIFICATION_SUBJECT.test(parsed.subject || "")) {
       const enquiryLead = parseEmailLead({
         subject: parsed.subject,
@@ -1984,7 +2194,7 @@ app.post("/api/gmail-webhook", async (req, res) => {
               }
             );
             console.log(
-              `[GMAIL WEBHOOK] Linked lead notification thread ${parsed.threadId} to appointments/${existingLead.id} (${existingLead.data?.customer || enquiryLead.name})`
+              `[GMAIL WEBHOOK] Linked lead notification ${parsed.messageId} (thread ${parsed.threadId}) to appointments/${existingLead.id} (${existingLead.data?.customer || enquiryLead.name})`
             );
           } catch (linkError) {
             console.error(
@@ -1995,6 +2205,63 @@ app.post("/api/gmail-webhook", async (req, res) => {
 
           return res.status(200).json({ success: true });
         }
+
+        const bySource = await findAppointmentBySourceEmail({
+          messageId: parsed.messageId || message?.id || "",
+          rfcMessageId: parsed.rfcMessageId || "",
+          threadId: parsed.threadId || "",
+        });
+
+        if (bySource) {
+          if (parsed.threadId) {
+            try {
+              await linkAppointmentThread(
+                getFirestore().collection("appointments").doc(bySource.id),
+                bySource.data || {},
+                {
+                  threadId: parsed.threadId,
+                  sourceMessageId: parsed.messageId || message?.id || "",
+                  sourceMessageIdHeader: parsed.rfcMessageId || "",
+                  sourceSubject: parsed.subject || "",
+                }
+              );
+            } catch (linkError) {
+              console.error(
+                `[GMAIL WEBHOOK] Duplicate lead notification ${parsed.messageId} matched appointments/${bySource.id} but the thread link failed:`,
+                linkError.message || linkError
+              );
+            }
+          }
+
+          console.log(
+            `[GMAIL WEBHOOK] Skipped duplicate lead notification ${parsed.messageId} (thread ${parsed.threadId}) - already appointments/${bySource.id} (${bySource.data?.customer || enquiryLead.name})`
+          );
+          return res.status(200).json({ success: true });
+        }
+
+        const createdRef = await createAppointmentFromEmail({
+          lead: enquiryLead,
+          parsed,
+          messageId: message?.id || "",
+          createdBy: "gmail-sync",
+          receivedAt: receivedAtFromMessage(message),
+        });
+
+        console.log(
+          `[GMAIL WEBHOOK] Created appointments/${createdRef.id} from lead notification ${parsed.messageId} (thread ${parsed.threadId}) for ${enquiryLead.name} (${enquiryLead.email || enquiryLead.phone})`
+        );
+
+        pushNewLead({
+          lead: enquiryLead,
+          appointmentId: createdRef.id,
+          label: "Gmail lead fallback",
+        });
+
+        return res.status(200).json({
+          success: true,
+          appointmentId: createdRef.id,
+          created: true,
+        });
       }
     }
 
@@ -2120,7 +2387,7 @@ app.post("/api/gmail-webhook", async (req, res) => {
 });
 
 // ✅ Recover quote/contact requests whose Gmail watch notification was missed
-app.post("/api/sync-missed-emails", requireEmailApiKey, async (req, res) => {
+app.post("/api/sync-missed-emails", requireEmailAccess, async (req, res) => {
   const query =
     'subject:("New Quote Request" OR "New Contact Request") newer_than:14d';
 
@@ -2184,40 +2451,39 @@ app.post("/api/sync-missed-emails", requireEmailApiKey, async (req, res) => {
             status: "skipped",
             appointmentId: existing.id,
           });
+          console.log(
+            `[📥 MISSED EMAIL SYNC] Skipped ${lead.name} (${lead.email || lead.phone}) - already appointments/${existing.id} (message ${parsed.messageId || messageId}, thread ${parsed.threadId || ""})`
+          );
           continue;
         }
 
-        const sentAt = Number(message.internalDate);
-        const receivedAt =
-          Number.isFinite(sentAt) && sentAt > 0 ? new Date(sentAt) : new Date();
+        const bySource = await findAppointmentBySourceEmail({
+          messageId: parsed.messageId || messageId,
+          rfcMessageId: parsed.rfcMessageId || "",
+          threadId: parsed.threadId || "",
+        });
+        if (bySource) {
+          skipped += 1;
+          results.push({
+            messageId,
+            subject: parsed.subject || subject,
+            status: "skipped",
+            appointmentId: bySource.id,
+          });
+          console.log(
+            `[📥 MISSED EMAIL SYNC] Skipped duplicate ${lead.name} (${lead.email || lead.phone}) - already appointments/${bySource.id} (message ${parsed.messageId || messageId}, thread ${parsed.threadId || ""})`
+          );
+          continue;
+        }
 
-        const docRef = await getFirestore().collection("appointments").add({
-          customer: lead.name,
-          phone: lead.phone,
-          email: lead.email,
-          carrier: "",
-          equipment: lead.equipment,
-          houseAddress: lead.address,
-          distanceFromShopKm: 0,
-          date: receivedAt,
-          basePrice: 0,
-          price: 0,
-          taxRate: 0.13,
-          issue: lead.issue,
-          status: lead.status,
-          repair_notes: "",
-          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        const receivedAt = receivedAtFromMessage(message);
+
+        const docRef = await createAppointmentFromEmail({
+          lead,
+          parsed,
+          messageId,
           createdBy: "gmail-sync",
-          confirmationSent: false,
-          confirmationSentAt: null,
-          lastStatusSent: "",
-          lastAttemptStatus: "",
-          reminderEnabled: false,
-          needsResend: false,
-          gmailThreadId: parsed.threadId || "",
-          gmailThreadIds: parsed.threadId ? [parsed.threadId] : [],
-          sourceEmailMessageId: parsed.messageId || messageId,
-          sourceEmailMessageIdHeader: parsed.rfcMessageId || "",
+          receivedAt,
         });
 
         created += 1;
@@ -2230,26 +2496,13 @@ app.post("/api/sync-missed-emails", requireEmailApiKey, async (req, res) => {
         });
 
         console.log(
-          `[📥 MISSED EMAIL SYNC] ${lead.name} (${lead.phone || lead.email}) -> appointments/${docRef.id} (${lead.status})`
+          `[📥 MISSED EMAIL SYNC] Created ${lead.name} (${lead.phone || lead.email}) -> appointments/${docRef.id} (${lead.status}, message ${parsed.messageId || messageId}, thread ${parsed.threadId || ""})`
         );
 
-        void sendAdminPush({
-          title:
-            lead.type === "contact"
-              ? "New contact request"
-              : "New quote request",
-          body: leadPushBody({
-            customer: lead.name,
-            equipment: lead.equipment,
-            issue: lead.issue,
-          }),
+        pushNewLead({
+          lead,
           appointmentId: docRef.id,
-          eventType: "new-lead",
-        }).catch((pushError) => {
-          console.error(
-            "[PUSH] Missed-lead sync push failed:",
-            pushError.message || pushError
-          );
+          label: "Missed-lead sync",
         });
       } catch (error) {
         failed += 1;
@@ -2290,19 +2543,21 @@ app.post("/api/sync-missed-emails", requireEmailApiKey, async (req, res) => {
   }
 });
 
-// Start server
-app.listen(port, () => {
-  console.log(`Server running at http://localhost:${port}`);
-  console.log("Endpoints:");
-  console.log(`- GET  /api/firebase-config`);
-  console.log(`- POST /api/log`);
-  console.log(`- POST /api/send-email`);
-  console.log(`- POST /api/quote-request`);
-  console.log(`- POST /api/send-sms`);
-  console.log(`- POST /api/test-push`);
-  console.log(`- POST /api/gmail-webhook`);
-  console.log(`- POST /api/sync-missed-emails`);
-});
+// Start server (skipped when the module is imported by tests)
+if (require.main === module) {
+  app.listen(port, () => {
+    console.log(`Server running at http://localhost:${port}`);
+    console.log("Endpoints:");
+    console.log(`- GET  /api/firebase-config`);
+    console.log(`- POST /api/log`);
+    console.log(`- POST /api/send-email`);
+    console.log(`- POST /api/quote-request`);
+    console.log(`- POST /api/send-sms`);
+    console.log(`- POST /api/test-push`);
+    console.log(`- POST /api/gmail-webhook`);
+    console.log(`- POST /api/sync-missed-emails`);
+  });
+}
 
 module.exports = {
   app,
@@ -2310,6 +2565,9 @@ module.exports = {
   stripQuotedReply,
   findOriginalEnquiryThread,
   findLeadAppointment,
+  findAppointmentBySourceEmail,
+  findRecentDuplicateLead,
+  createAppointmentFromEmail,
   linkAppointmentThread,
   sendAdminPush,
   leadPushBody,
