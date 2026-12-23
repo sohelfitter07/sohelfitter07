@@ -2056,6 +2056,7 @@ app.get("/api/health", (req, res) => {
       originalEnquiryFallback: true,
       rawReplyBodies: true,
       gmailWebhookOidc: true,
+      aiProviderRetries: true,
     },
   });
 });
@@ -2922,6 +2923,7 @@ const AI_AUDIO_FORMATS = {
 const AI_ALLOWED_AUDIO_MIME_TYPES = new Set(Object.keys(AI_AUDIO_FORMATS));
 const AI_TEXT_TIMEOUT_MS = 30000;
 const AI_AUDIO_TIMEOUT_MS = 45000;
+const AI_RETRY_BACKOFF_MS = [1000, 2000, 4000];
 const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
 const DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile";
 const DEFAULT_GROQ_TRANSCRIBE_MODEL = "whisper-large-v3-turbo";
@@ -3008,7 +3010,7 @@ function aiProviderOrder() {
   return order;
 }
 
-function logAiProviderFailure(task, provider, error) {
+function logAiProviderFailure(task, provider, error, details = {}) {
   const status = error instanceof AiProviderError ? error.status : null;
   const code =
     error instanceof AiProviderError ? error.code : error?.name || "error";
@@ -3018,7 +3020,60 @@ function logAiProviderFailure(task, provider, error) {
     provider,
     status,
     code,
+    ...details,
   });
+}
+
+function isAiTimeoutError(error) {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+
+  if (
+    error.name === "TimeoutError" ||
+    error.code === "ETIMEDOUT" ||
+    error.code === "UND_ERR_CONNECT_TIMEOUT"
+  ) {
+    return true;
+  }
+
+  return Boolean(error.cause && isAiTimeoutError(error.cause));
+}
+
+function isRetryableAiError(error) {
+  if (error instanceof AiProviderError) {
+    return error.status === 503;
+  }
+
+  return isAiTimeoutError(error);
+}
+
+function waitForAiRetry(delayMs) {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
+// Retries one provider on timeouts or 503 responses with 1 s / 2 s / 4 s
+// backoff. If every attempt fails, the caller moves on to the next provider.
+async function runAiProviderWithRetry({ task, provider, operation }) {
+  for (let attempt = 0; attempt <= AI_RETRY_BACKOFF_MS.length; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      const retryDelayMs = AI_RETRY_BACKOFF_MS[attempt];
+
+      if (retryDelayMs === undefined || !isRetryableAiError(error)) {
+        throw error;
+      }
+
+      logAiProviderFailure(task, provider, error, {
+        attempt: attempt + 1,
+        retryInMs: retryDelayMs,
+      });
+      await waitForAiRetry(retryDelayMs);
+    }
+  }
+
+  throw new AiProviderError(provider, 0, "retry-exhausted");
 }
 
 function normalizeAiString(raw, maxLength) {
@@ -3232,7 +3287,8 @@ async function callGeminiDraft({ systemPrompt, userPrompt, apiKey }) {
 
   try {
     data = await response.json();
-  } catch {
+  } catch (error) {
+    if (isAiTimeoutError(error)) throw error;
     throw new AiProviderError("gemini", response.status, "invalid-json");
   }
 
@@ -3273,7 +3329,8 @@ async function callGroqDraft({ systemPrompt, userPrompt, apiKey }) {
 
   try {
     data = await response.json();
-  } catch {
+  } catch (error) {
+    if (isAiTimeoutError(error)) throw error;
     throw new AiProviderError("groq", response.status, "invalid-json");
   }
 
@@ -3295,18 +3352,22 @@ async function runAiDraft({ systemPrompt, userPrompt, channel }) {
 
   for (const provider of providers) {
     try {
-      const raw =
-        provider === "gemini"
-          ? await callGeminiDraft({
-              systemPrompt,
-              userPrompt,
-              apiKey: getGeminiKey(),
-            })
-          : await callGroqDraft({
-              systemPrompt,
-              userPrompt,
-              apiKey: getGroqKey(),
-            });
+      const raw = await runAiProviderWithRetry({
+        task: "draft",
+        provider,
+        operation: () =>
+          provider === "gemini"
+            ? callGeminiDraft({
+                systemPrompt,
+                userPrompt,
+                apiKey: getGeminiKey(),
+              })
+            : callGroqDraft({
+                systemPrompt,
+                userPrompt,
+                apiKey: getGroqKey(),
+              }),
+      });
       const draft = finalizeAiDraft(raw, channel);
 
       if (!draft) {
@@ -3362,7 +3423,8 @@ async function callGeminiTranscription({ base64, mimeType, apiKey }) {
 
   try {
     data = await response.json();
-  } catch {
+  } catch (error) {
+    if (isAiTimeoutError(error)) throw error;
     throw new AiProviderError("gemini", response.status, "invalid-json");
   }
 
@@ -3410,7 +3472,8 @@ async function callGroqTranscription({ buffer, mimeType, apiKey }) {
 
   try {
     data = await response.json();
-  } catch {
+  } catch (error) {
+    if (isAiTimeoutError(error)) throw error;
     throw new AiProviderError("groq", response.status, "invalid-json");
   }
 
@@ -3432,18 +3495,22 @@ async function runAiTranscription({ buffer, base64, mimeType }) {
 
   for (const provider of providers) {
     try {
-      const raw =
-        provider === "gemini"
-          ? await callGeminiTranscription({
-              base64,
-              mimeType,
-              apiKey: getGeminiKey(),
-            })
-          : await callGroqTranscription({
-              buffer,
-              mimeType,
-              apiKey: getGroqKey(),
-            });
+      const raw = await runAiProviderWithRetry({
+        task: "transcribe",
+        provider,
+        operation: () =>
+          provider === "gemini"
+            ? callGeminiTranscription({
+                base64,
+                mimeType,
+                apiKey: getGeminiKey(),
+              })
+            : callGroqTranscription({
+                buffer,
+                mimeType,
+                apiKey: getGroqKey(),
+              }),
+      });
       const transcript = String(raw || "")
         .replace(/\r\n?/g, "\n")
         .replace(/\n{3,}/g, "\n\n")

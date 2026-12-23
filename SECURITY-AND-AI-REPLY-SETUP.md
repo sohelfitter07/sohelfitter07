@@ -45,9 +45,9 @@ chat, commit them, or bake them into the PWA/desktop build.
 | `GOOGLE_CLIENT_SECRET` | Existing | Gmail OAuth client secret |
 | `GOOGLE_REFRESH_TOKEN` | Existing | Gmail OAuth refresh token |
 | `GEMINI_API_KEY` | **Required for AI** | Free Google AI Studio (Gemini API) key, server-side only. Without it (and without `GROQ_API_KEY`) AI routes return **503** `AI drafting is not configured on the server.` |
-| `AI_PROVIDER` | Optional | `gemini` (default) tries Gemini first then Groq as fallback; `groq` tries Groq first then Gemini. Ignored for providers with no key |
+| `AI_PROVIDER` | Optional | `gemini` (default) tries Gemini first then Groq as fallback; `groq` tries Groq first then Gemini. Either provider is retried on timeouts/503, then the other provider is used automatically. Ignored for providers with no key |
 | `GEMINI_MODEL` | Optional | Default `gemini-2.5-flash` (used for both text drafting and audio transcription) |
-| `GROQ_API_KEY` | Optional | Secondary/fallback provider key from console.groq.com; also enables Whisper transcription fallback |
+| `GROQ_API_KEY` | Optional | Secondary/fallback provider key from console.groq.com; used automatically when the primary provider fails or during retries, and enables Whisper transcription fallback |
 | `GROQ_MODEL` | Optional | Default `llama-3.3-70b-versatile` |
 | `GROQ_TRANSCRIBE_MODEL` | Optional | Default `whisper-large-v3-turbo` |
 | `API_KEY` | **Delete/rotate** | Obsolete shared desktop key; no longer read by the backend |
@@ -358,7 +358,8 @@ service agent has **Service Account Token Creator**.
 7. Verify a draft (must be signed in to the PWA/desktop as an admin): open an
    appointment with a customer message, choose a preset, click
    **✨ Draft with AI**. The Render log shows no prompts or keys; failures log
-   only task/provider/status/code. Unauthenticated requests return **401**.
+   only task/provider/status/code (plus `attempt`/`retryInMs` when retrying).
+   Unauthenticated requests return **401**.
 
 ### Optional Groq fallback
 
@@ -366,8 +367,9 @@ service agent has **Service Account Token Creator**.
 2. Add `GROQ_API_KEY` in Render (optionally `GROQ_MODEL`,
    `GROQ_TRANSCRIBE_MODEL`).
 3. With both keys present and `AI_PROVIDER` unset/`gemini`, Gemini is tried
-   first and Groq is used only if Gemini fails. Set `AI_PROVIDER=groq` to make
-   Groq primary. Without both keys, whichever key is configured is used; with
+   first and Groq is used automatically after Gemini exhausts its retries
+   (or fails with a non-retryable error). Set `AI_PROVIDER=groq` to make Groq
+   primary. Without both keys, whichever key is configured is used; with
    neither, AI routes return `503` and the manual templates still work.
 
 ---
@@ -377,7 +379,15 @@ service agent has **Service Account Token Creator**.
 - Endpoints (admin Firebase ID token required, verified + `admin: true` claim):
   - `POST /api/ai/draft-reply` → `{ draft, provider }`
   - `POST /api/ai/transcribe` → `{ transcript, provider }` (audio ≤ 8 MB
-    decoded; used by the desktop WebView2 and non-Web-Speech fallback)
+    decoded; used by the desktop WebView2 and non-WebSpeech fallback)
+- Provider reliability: each provider request has a 30 s timeout (45 s for
+  audio transcription). `TimeoutError`/network timeout and HTTP `503`
+  responses are retried up to 3 times with 1 s / 2 s / 4 s backoff. If the
+  primary still fails, the other configured provider is tried automatically
+  (Gemini → Groq by default; Groq → Gemini when `AI_PROVIDER=groq`). If all
+  configured providers fail, the route returns `502` with a generic message
+  and logs only task/provider/status/code plus retry metadata. `/api/health`
+  reports `features.aiProviderRetries: true`.
 - Request body for drafting: `customerName`, `equipment`, `issue`, `status`,
   `offeredDate`, `offeredTimeWindow`, `serviceFee`, `channel` (`email`/`sms`),
   `customerMessage`, `threadContextSnippet`, `voiceInstruction?`, `preset`

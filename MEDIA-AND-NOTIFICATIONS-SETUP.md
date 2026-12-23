@@ -336,7 +336,7 @@ Environment variables (Render → service → Environment) — see
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | New service-account JSON after rotation (or `FIREBASE_PROJECT_ID` + `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY`) |
 | Gmail OAuth variables | Existing `EMAIL_USER`, `GMAIL_SENDER_NAME`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` used by `backend/services/gmailService.js` |
 | `GEMINI_API_KEY` | Free Google AI Studio key (server-only); required for AI drafting/transcription unless `GROQ_API_KEY` is set |
-| `AI_PROVIDER`, `GEMINI_MODEL`, `GROQ_API_KEY`, `GROQ_MODEL`, `GROQ_TRANSCRIBE_MODEL` | Optional AI tuning / fallback (see `SECURITY-AND-AI-REPLY-SETUP.md`) |
+| `AI_PROVIDER`, `GEMINI_MODEL`, `GROQ_API_KEY`, `GROQ_MODEL`, `GROQ_TRANSCRIBE_MODEL` | Optional AI tuning / fallback; provider calls time out at 30 s (45 s audio), retry 1 s / 2 s / 4 s on timeouts or 503, then automatically fall back to the other configured provider (see `SECURITY-AND-AI-REPLY-SETUP.md`) |
 
 Remove the obsolete `API_KEY` / `EMAIL_API_KEY` variables after the new backend,
 PWA, and desktop installer are live.

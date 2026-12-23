@@ -618,6 +618,35 @@ async function runBackendTests() {
     return jsonResponse({ choices: [{ message: { content: text } }] });
   }
 
+  function makeTimeoutError() {
+    return Object.assign(
+      new Error("The operation was aborted due to timeout"),
+      { name: "TimeoutError" }
+    );
+  }
+
+  // Make the AI retry backoff observable and instant while leaving all other
+  // timers untouched.
+  function captureAiRetryDelays() {
+    const delays = [];
+    const originalSetTimeout = global.setTimeout;
+
+    global.setTimeout = (callback, delay, ...args) => {
+      if (delay === 1000 || delay === 2000 || delay === 4000) {
+        delays.push(delay);
+        return originalSetTimeout(callback, 0, ...args);
+      }
+      return originalSetTimeout(callback, delay, ...args);
+    };
+
+    return {
+      delays,
+      restore() {
+        global.setTimeout = originalSetTimeout;
+      },
+    };
+  }
+
   const googleSigningKey = crypto.generateKeyPairSync("rsa", {
     modulusLength: 2048,
   });
@@ -1365,6 +1394,173 @@ async function runBackendTests() {
       "AI_PROVIDER=groq uses Groq first"
     );
 
+    // Transient 503 and TimeoutError responses are retried with 1s/2s backoff
+    // before a successful Gemini draft is returned.
+    setAiEnv({
+      GEMINI_API_KEY: "test-gemini-key",
+      GROQ_API_KEY: "test-groq-key",
+    });
+    aiRequests = [];
+    let retryAttempt = 0;
+    let retryTimers = captureAiRetryDelays();
+    try {
+      aiRequestHandler = (url) => {
+        assert.ok(
+          url.startsWith("https://generativelanguage.googleapis.com"),
+          "only Gemini is called while it is retrying"
+        );
+        retryAttempt += 1;
+        if (retryAttempt === 1) {
+          return jsonResponse({ error: { message: "PRIVATE_503" } }, 503);
+        }
+        if (retryAttempt === 2) {
+          return Promise.reject(makeTimeoutError());
+        }
+        return geminiTextResponse("Gemini recovered after retries");
+      };
+      result = await postJson(
+        "/api/ai/draft-reply",
+        { customerMessage: "Need help with my treadmill" },
+        adminHeaders
+      );
+    } finally {
+      retryTimers.restore();
+    }
+    assert.strictEqual(result.status, 200);
+    assert.deepStrictEqual(result.body, {
+      draft: "Gemini recovered after retries",
+      provider: "gemini",
+    });
+    assert.strictEqual(
+      retryAttempt,
+      3,
+      "Gemini retried a 503 and a TimeoutError"
+    );
+    assert.strictEqual(
+      aiRequests.length,
+      3,
+      "fallback is not called after the primary recovers"
+    );
+    assert.deepStrictEqual(retryTimers.delays, [1000, 2000]);
+
+    // A TimeoutError while reading the provider response body is retried too.
+    setAiEnv({ GEMINI_API_KEY: "test-gemini-key" });
+    aiRequests = [];
+    let bodyTimeoutAttempts = 0;
+    retryTimers = captureAiRetryDelays();
+    try {
+      aiRequestHandler = () => {
+        bodyTimeoutAttempts += 1;
+        if (bodyTimeoutAttempts === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => {
+              throw makeTimeoutError();
+            },
+          };
+        }
+        return geminiTextResponse("Recovered after body timeout");
+      };
+      result = await postJson(
+        "/api/ai/draft-reply",
+        { customerMessage: "Slow body" },
+        adminHeaders
+      );
+    } finally {
+      retryTimers.restore();
+    }
+    assert.strictEqual(result.status, 200);
+    assert.deepStrictEqual(result.body, {
+      draft: "Recovered after body timeout",
+      provider: "gemini",
+    });
+    assert.strictEqual(bodyTimeoutAttempts, 2);
+    assert.deepStrictEqual(retryTimers.delays, [1000]);
+
+    // If Gemini fails all attempts, Groq is used automatically.
+    setAiEnv({
+      GEMINI_API_KEY: "test-gemini-key",
+      GROQ_API_KEY: "test-groq-key",
+    });
+    aiRequests = [];
+    let geminiAttemptsBeforeFallback = 0;
+    retryTimers = captureAiRetryDelays();
+    try {
+      aiRequestHandler = (url) => {
+        if (url.startsWith("https://generativelanguage.googleapis.com")) {
+          geminiAttemptsBeforeFallback += 1;
+          if (geminiAttemptsBeforeFallback === 1) {
+            return jsonResponse({ error: {} }, 503);
+          }
+          return Promise.reject(makeTimeoutError());
+        }
+        assert.strictEqual(
+          url,
+          "https://api.groq.com/openai/v1/chat/completions"
+        );
+        return groqTextResponse("Groq draft after Gemini retries");
+      };
+      result = await postJson(
+        "/api/ai/draft-reply",
+        { customerMessage: "Are you there?" },
+        adminHeaders
+      );
+    } finally {
+      retryTimers.restore();
+    }
+    assert.strictEqual(result.status, 200);
+    assert.deepStrictEqual(result.body, {
+      draft: "Groq draft after Gemini retries",
+      provider: "groq",
+    });
+    assert.strictEqual(
+      geminiAttemptsBeforeFallback,
+      4,
+      "Gemini gets the initial attempt plus three retries"
+    );
+    assert.strictEqual(
+      aiRequests.length,
+      5,
+      "Groq is called once after Gemini exhausts retries"
+    );
+    assert.deepStrictEqual(retryTimers.delays, [1000, 2000, 4000]);
+
+    // AI_PROVIDER=groq retries Groq first, then falls back to Gemini.
+    setAiEnv({
+      AI_PROVIDER: "groq",
+      GEMINI_API_KEY: "test-gemini-key",
+      GROQ_API_KEY: "test-groq-key",
+    });
+    aiRequests = [];
+    let groqAttemptsBeforeFallback = 0;
+    retryTimers = captureAiRetryDelays();
+    try {
+      aiRequestHandler = (url) => {
+        if (url === "https://api.groq.com/openai/v1/chat/completions") {
+          groqAttemptsBeforeFallback += 1;
+          return jsonResponse({ error: {} }, 503);
+        }
+        assert.ok(url.startsWith("https://generativelanguage.googleapis.com"));
+        return geminiTextResponse("Gemini fallback draft");
+      };
+      result = await postJson(
+        "/api/ai/draft-reply",
+        { customerMessage: "Groq primary slow?" },
+        adminHeaders
+      );
+    } finally {
+      retryTimers.restore();
+    }
+    assert.strictEqual(result.status, 200);
+    assert.deepStrictEqual(result.body, {
+      draft: "Gemini fallback draft",
+      provider: "gemini",
+    });
+    assert.strictEqual(groqAttemptsBeforeFallback, 4);
+    assert.strictEqual(aiRequests.length, 5);
+    assert.deepStrictEqual(retryTimers.delays, [1000, 2000, 4000]);
+
     // Total provider failure returns a generic error and logs no secrets/PII.
     setAiEnv({
       GEMINI_API_KEY: "test-gemini-key",
@@ -1375,9 +1571,13 @@ async function runBackendTests() {
       capturedProviderLogs.push(args.map(String).join(" "));
     console.warn = (...args) =>
       capturedProviderLogs.push(args.map(String).join(" "));
+    let totalFailureAttempts = 0;
+    retryTimers = captureAiRetryDelays();
     try {
-      aiRequestHandler = () =>
-        jsonResponse({ error: { message: "PRIVATE_PROVIDER_BODY" } }, 503);
+      aiRequestHandler = () => {
+        totalFailureAttempts += 1;
+        return jsonResponse({ error: { message: "PRIVATE_PROVIDER_BODY" } }, 503);
+      };
       result = await postJson(
         "/api/ai/draft-reply",
         {
@@ -1388,12 +1588,21 @@ async function runBackendTests() {
         adminHeaders
       );
     } finally {
+      retryTimers.restore();
       console.log = originalConsoleLog;
       console.warn = originalConsoleWarn;
     }
     assert.strictEqual(result.status, 502);
     assert.strictEqual(result.body.success, false);
     assert.strictEqual(result.body.error.includes("PRIVATE"), false);
+    assert.strictEqual(
+      totalFailureAttempts,
+      8,
+      "Gemini and Groq each exhaust four attempts on 503"
+    );
+    assert.deepStrictEqual(retryTimers.delays, [
+      1000, 2000, 4000, 1000, 2000, 4000,
+    ]);
     const failureLogs = capturedProviderLogs.join("\n");
     for (const secret of [
       "test-gemini-key",
@@ -1462,6 +1671,46 @@ async function runBackendTests() {
       transcript: "Please call me tomorrow at ten.",
       provider: "gemini",
     });
+
+    // Transcription retries TimeoutError/503, then falls back to Groq.
+    setAiEnv({
+      GEMINI_API_KEY: "test-gemini-key",
+      GROQ_API_KEY: "test-groq-key",
+    });
+    aiRequests = [];
+    let transcribeGeminiAttempts = 0;
+    retryTimers = captureAiRetryDelays();
+    try {
+      aiRequestHandler = (url) => {
+        if (url.startsWith("https://generativelanguage.googleapis.com")) {
+          transcribeGeminiAttempts += 1;
+          if (transcribeGeminiAttempts === 1) {
+            return jsonResponse({ error: {} }, 503);
+          }
+          return Promise.reject(makeTimeoutError());
+        }
+        assert.strictEqual(
+          url,
+          "https://api.groq.com/openai/v1/audio/transcriptions"
+        );
+        return jsonResponse({ text: "Groq transcript after retries" });
+      };
+      result = await postJson(
+        "/api/ai/transcribe",
+        { audioBase64, mimeType: "audio/webm" },
+        adminHeaders
+      );
+    } finally {
+      retryTimers.restore();
+    }
+    assert.strictEqual(result.status, 200);
+    assert.deepStrictEqual(result.body, {
+      transcript: "Groq transcript after retries",
+      provider: "groq",
+    });
+    assert.strictEqual(transcribeGeminiAttempts, 4);
+    assert.strictEqual(aiRequests.length, 5);
+    assert.deepStrictEqual(retryTimers.delays, [1000, 2000, 4000]);
 
     setAiEnv({
       GEMINI_API_KEY: "test-gemini-key",
