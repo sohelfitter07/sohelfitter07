@@ -430,17 +430,405 @@ function safeEqual(left, right) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function isWebhookAuthorized(req) {
-  const expected = String(process.env.GMAIL_WEBHOOK_TOKEN || "").trim();
+function getGmailWebhookToken() {
+  return String(process.env.GMAIL_WEBHOOK_TOKEN || "").trim();
+}
 
-  // Fail closed: never accept webhook traffic when the shared token is unset.
-  if (!expected) {
-    return false;
+function getGmailPushAudience() {
+  return String(process.env.GMAIL_PUSH_AUDIENCE || "").trim();
+}
+
+function getGmailPushServiceAccount() {
+  return String(process.env.GMAIL_PUSH_SERVICE_ACCOUNT || "").trim();
+}
+
+const GMAIL_OAUTH_CERTS_URL = "https://www.googleapis.com/oauth2/v3/certs";
+const GMAIL_OIDC_ISSUERS = new Set([
+  "accounts.google.com",
+  "https://accounts.google.com",
+]);
+const GMAIL_OIDC_CLOCK_TOLERANCE_SECONDS = 60;
+const GMAIL_OIDC_CERTS_TIMEOUT_MS = 5000;
+const GMAIL_OIDC_CERTS_DEFAULT_MAX_AGE_SECONDS = 3600;
+const GMAIL_OIDC_CERTS_MIN_MAX_AGE_SECONDS = 60;
+const GMAIL_OIDC_CERTS_MAX_MAX_AGE_SECONDS = 24 * 60 * 60;
+const GMAIL_OIDC_CERTS_MIN_REFRESH_INTERVAL_MS = 30 * 1000;
+const GMAIL_OIDC_MAX_TOKEN_LENGTH = 8192;
+
+class GmailWebhookOidcError extends Error {
+  constructor(code) {
+    super("Gmail webhook OIDC validation failed");
+    this.name = "GmailWebhookOidcError";
+    this.code = code || "invalid-token";
+  }
+}
+
+let googleOAuthCertCache = {
+  keys: new Map(),
+  expiresAt: 0,
+  lastFetchStartedAt: 0,
+};
+let googleOAuthCertFetch = null;
+
+function parseGoogleOAuthCertKeys(data) {
+  if (!data || !Array.isArray(data.keys) || data.keys.length === 0) {
+    throw new GmailWebhookOidcError("certs-empty");
   }
 
-  // Header-only; tokens in query strings leak into logs and proxies.
-  const provided = req.get("X-Webhook-Token");
-  return typeof provided === "string" && safeEqual(provided.trim(), expected);
+  const keys = new Map();
+
+  for (const entry of data.keys) {
+    if (!entry || typeof entry !== "object") continue;
+    const kid = typeof entry.kid === "string" ? entry.kid.trim() : "";
+    if (!kid) continue;
+    if (entry.alg && entry.alg !== "RS256") continue;
+    if (entry.use && entry.use !== "sig") continue;
+
+    try {
+      let key = null;
+
+      if (
+        entry.kty === "RSA" &&
+        typeof entry.n === "string" &&
+        typeof entry.e === "string"
+      ) {
+        key = crypto.createPublicKey({
+          key: { kty: "RSA", n: entry.n, e: entry.e },
+          format: "jwk",
+        });
+      } else if (
+        Array.isArray(entry.x5c) &&
+        typeof entry.x5c[0] === "string"
+      ) {
+        const certificate = new crypto.X509Certificate(
+          `-----BEGIN CERTIFICATE-----\n${entry.x5c[0].replace(/\s+/g, "")}\n-----END CERTIFICATE-----`
+        );
+        key = certificate.publicKey;
+      }
+
+      if (key && key.asymmetricKeyType === "rsa") {
+        keys.set(kid, key);
+      }
+    } catch {
+      // Skip malformed certificates; remaining keys can still be used.
+    }
+  }
+
+  if (keys.size === 0) {
+    throw new GmailWebhookOidcError("certs-empty");
+  }
+
+  return keys;
+}
+
+function parseGoogleOAuthCertMaxAge(cacheControl) {
+  const match = /(?:^|,)\s*max-age=(\d+)/i.exec(String(cacheControl || ""));
+
+  if (!match) {
+    return GMAIL_OIDC_CERTS_DEFAULT_MAX_AGE_SECONDS;
+  }
+
+  const seconds = Number(match[1]);
+
+  if (!Number.isFinite(seconds)) {
+    return GMAIL_OIDC_CERTS_DEFAULT_MAX_AGE_SECONDS;
+  }
+
+  return Math.min(
+    GMAIL_OIDC_CERTS_MAX_MAX_AGE_SECONDS,
+    Math.max(GMAIL_OIDC_CERTS_MIN_MAX_AGE_SECONDS, seconds)
+  );
+}
+
+async function getGoogleOAuthCertKeys({ refresh = false } = {}) {
+  const now = Date.now();
+  const cache = googleOAuthCertCache;
+  const cacheValid = cache.keys.size > 0 && now < cache.expiresAt;
+
+  if (cacheValid) {
+    if (!refresh) {
+      return cache.keys;
+    }
+
+    // Key rotation only needs an occasional refresh; do not let random `kid`
+    // values make every request fetch Google's certs.
+    if (now - cache.lastFetchStartedAt < GMAIL_OIDC_CERTS_MIN_REFRESH_INTERVAL_MS) {
+      return cache.keys;
+    }
+  }
+
+  if (googleOAuthCertFetch) {
+    return googleOAuthCertFetch;
+  }
+
+  cache.lastFetchStartedAt = now;
+  googleOAuthCertFetch = (async () => {
+    let response;
+
+    try {
+      response = await fetch(GMAIL_OAUTH_CERTS_URL, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(GMAIL_OIDC_CERTS_TIMEOUT_MS),
+      });
+    } catch {
+      throw new GmailWebhookOidcError("certs-unavailable");
+    }
+
+    if (!response.ok) {
+      throw new GmailWebhookOidcError("certs-http-error");
+    }
+
+    let data;
+
+    try {
+      data = await response.json();
+    } catch {
+      throw new GmailWebhookOidcError("certs-invalid-json");
+    }
+
+    const keys = parseGoogleOAuthCertKeys(data);
+    const maxAgeSeconds = parseGoogleOAuthCertMaxAge(
+      response.headers.get("cache-control")
+    );
+
+    googleOAuthCertCache = {
+      keys,
+      expiresAt: Date.now() + maxAgeSeconds * 1000,
+      lastFetchStartedAt: now,
+    };
+
+    return keys;
+  })();
+
+  try {
+    return await googleOAuthCertFetch;
+  } catch (error) {
+    if (error instanceof GmailWebhookOidcError) {
+      throw error;
+    }
+
+    throw new GmailWebhookOidcError("certs-unavailable");
+  } finally {
+    googleOAuthCertFetch = null;
+  }
+}
+
+function decodeJwtJsonSegment(segment) {
+  if (
+    typeof segment !== "string" ||
+    !/^[A-Za-z0-9_-]+$/.test(segment) ||
+    segment.length % 4 === 1
+  ) {
+    throw new GmailWebhookOidcError("malformed-token");
+  }
+
+  let parsed;
+
+  try {
+    parsed = JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
+  } catch {
+    throw new GmailWebhookOidcError("malformed-token");
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new GmailWebhookOidcError("malformed-token");
+  }
+
+  return parsed;
+}
+
+/**
+ * Verifies a Google-signed Pub/Sub OIDC bearer token.
+ *
+ * Requires GMAIL_PUSH_AUDIENCE and GMAIL_PUSH_SERVICE_ACCOUNT; both must be
+ * configured or OIDC authentication fails closed. Signature verification uses
+ * Google's public OAuth certs (JWK set at GMAIL_OAUTH_CERTS_URL), cached until
+ * the response's Cache-Control max-age expires.
+ */
+async function verifyGoogleOidcToken(token) {
+  const expectedAudience = getGmailPushAudience();
+  const expectedServiceAccount = getGmailPushServiceAccount();
+
+  if (!expectedAudience || !expectedServiceAccount) {
+    throw new GmailWebhookOidcError("oidc-not-configured");
+  }
+
+  if (
+    typeof token !== "string" ||
+    !token ||
+    token.length > GMAIL_OIDC_MAX_TOKEN_LENGTH
+  ) {
+    throw new GmailWebhookOidcError("malformed-token");
+  }
+
+  const segments = token.split(".");
+  if (segments.length !== 3) {
+    throw new GmailWebhookOidcError("malformed-token");
+  }
+
+  const [encodedHeader, encodedPayload, encodedSignature] = segments;
+  if (!encodedSignature || !/^[A-Za-z0-9_-]+$/.test(encodedSignature)) {
+    throw new GmailWebhookOidcError("malformed-token");
+  }
+
+  const header = decodeJwtJsonSegment(encodedHeader);
+  const payload = decodeJwtJsonSegment(encodedPayload);
+
+  if (header.alg !== "RS256") {
+    throw new GmailWebhookOidcError("unsupported-alg");
+  }
+
+  if (header.crit !== undefined) {
+    throw new GmailWebhookOidcError("unsupported-header");
+  }
+
+  const kid = typeof header.kid === "string" ? header.kid.trim() : "";
+  if (!kid || header.kid !== kid) {
+    throw new GmailWebhookOidcError("missing-key-id");
+  }
+
+  let keys = await getGoogleOAuthCertKeys();
+  let publicKey = keys.get(kid);
+
+  if (!publicKey) {
+    keys = await getGoogleOAuthCertKeys({ refresh: true });
+    publicKey = keys.get(kid);
+  }
+
+  if (!publicKey) {
+    throw new GmailWebhookOidcError("unknown-key");
+  }
+
+  const signature = Buffer.from(encodedSignature, "base64url");
+  const signingInput = Buffer.from(
+    `${encodedHeader}.${encodedPayload}`,
+    "ascii"
+  );
+  let signatureValid = false;
+
+  try {
+    signatureValid = crypto.verify(
+      "RSA-SHA256",
+      signingInput,
+      publicKey,
+      signature
+    );
+  } catch {
+    signatureValid = false;
+  }
+
+  if (!signatureValid) {
+    throw new GmailWebhookOidcError("invalid-signature");
+  }
+
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const skewSeconds = GMAIL_OIDC_CLOCK_TOLERANCE_SECONDS;
+
+  if (typeof payload.iss !== "string" || !GMAIL_OIDC_ISSUERS.has(payload.iss)) {
+    throw new GmailWebhookOidcError("invalid-issuer");
+  }
+
+  const tokenAudiences = Array.isArray(payload.aud)
+    ? payload.aud
+    : [payload.aud];
+  if (
+    !tokenAudiences.some(
+      (value) => typeof value === "string" && value === expectedAudience
+    )
+  ) {
+    throw new GmailWebhookOidcError("invalid-audience");
+  }
+
+  const tokenEmail =
+    typeof payload.email === "string"
+      ? payload.email.trim().toLowerCase()
+      : "";
+  if (
+    !tokenEmail ||
+    !safeEqual(tokenEmail, expectedServiceAccount.toLowerCase())
+  ) {
+    throw new GmailWebhookOidcError("invalid-email");
+  }
+
+  if (payload.email_verified !== true) {
+    throw new GmailWebhookOidcError("email-not-verified");
+  }
+
+  if (
+    typeof payload.exp !== "number" ||
+    !Number.isFinite(payload.exp) ||
+    payload.exp <= nowSeconds - skewSeconds
+  ) {
+    throw new GmailWebhookOidcError("token-expired");
+  }
+
+  if (
+    payload.nbf !== undefined &&
+    (typeof payload.nbf !== "number" ||
+      !Number.isFinite(payload.nbf) ||
+      payload.nbf > nowSeconds + skewSeconds)
+  ) {
+    throw new GmailWebhookOidcError("token-not-yet-valid");
+  }
+
+  if (
+    payload.iat !== undefined &&
+    (typeof payload.iat !== "number" ||
+      !Number.isFinite(payload.iat) ||
+      payload.iat > nowSeconds + skewSeconds)
+  ) {
+    throw new GmailWebhookOidcError("token-issued-in-future");
+  }
+
+  return { email: tokenEmail, audience: expectedAudience };
+}
+
+async function authenticateGmailWebhook(req) {
+  const expectedToken = getGmailWebhookToken();
+  const providedToken = req.get("X-Webhook-Token");
+
+  // Manual-testing fallback. Header-only; tokens in query strings leak into
+  // logs and proxies.
+  if (
+    expectedToken &&
+    typeof providedToken === "string" &&
+    safeEqual(providedToken.trim(), expectedToken)
+  ) {
+    return { ok: true, method: "token" };
+  }
+
+  const authorization = req.get("authorization") || "";
+  const bearer = authorization.match(/^Bearer\s+(.+)$/i);
+
+  if (bearer) {
+    try {
+      await verifyGoogleOidcToken(bearer[1].trim());
+      return { ok: true, method: "oidc" };
+    } catch (error) {
+      return {
+        ok: false,
+        reason:
+          error instanceof GmailWebhookOidcError
+            ? error.code
+            : "oidc-invalid",
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    reason: providedToken ? "invalid-token" : "missing-credentials",
+  };
+}
+
+function resetGoogleOAuthCertCacheForTests() {
+  googleOAuthCertCache = {
+    keys: new Map(),
+    expiresAt: 0,
+    lastFetchStartedAt: 0,
+  };
+  googleOAuthCertFetch = null;
 }
 
 function decodeBase64Url(value) {
@@ -1667,6 +2055,7 @@ app.get("/api/health", (req, res) => {
       leadThreadLinking: true,
       originalEnquiryFallback: true,
       rawReplyBodies: true,
+      gmailWebhookOidc: true,
     },
   });
 });
@@ -2080,8 +2469,12 @@ app.post("/api/test-push", requireEmailAccess, async (req, res) => {
 
 // ✅ Gmail Pub/Sub push receiver for customer replies and our own outbound mail
 app.post("/api/gmail-webhook", async (req, res) => {
-  if (!isWebhookAuthorized(req)) {
-    console.warn("[GMAIL WEBHOOK] Rejected unauthorized request");
+  const webhookAuth = await authenticateGmailWebhook(req);
+
+  if (!webhookAuth.ok) {
+    console.warn(
+      `[GMAIL WEBHOOK] Rejected unauthorized request (${webhookAuth.reason})`
+    );
     return res.status(401).json({ success: false, error: "Unauthorized" });
   }
 
@@ -3243,11 +3636,18 @@ app.use((error, req, res, next) => {
   return next(error);
 });
 
-const WEBHOOK_TOKEN = String(process.env.GMAIL_WEBHOOK_TOKEN || "").trim();
+const hasWebhookToken = Boolean(getGmailWebhookToken());
+const hasGmailPushAudience = Boolean(getGmailPushAudience());
+const hasGmailPushServiceAccount = Boolean(getGmailPushServiceAccount());
+const hasGmailPushOidc = hasGmailPushAudience && hasGmailPushServiceAccount;
 
-if (!WEBHOOK_TOKEN) {
+if (!hasWebhookToken && !hasGmailPushOidc) {
   console.error(
-    "[SECURITY] GMAIL_WEBHOOK_TOKEN is missing. /api/gmail-webhook will reject every request until it is set in Render."
+    "[SECURITY] Gmail webhook authentication is not configured. Set GMAIL_PUSH_AUDIENCE + GMAIL_PUSH_SERVICE_ACCOUNT (Google Pub/Sub OIDC) and/or GMAIL_WEBHOOK_TOKEN (manual testing); /api/gmail-webhook will reject every request until then."
+  );
+} else if (hasGmailPushAudience !== hasGmailPushServiceAccount) {
+  console.warn(
+    "[SECURITY] Only one of GMAIL_PUSH_AUDIENCE / GMAIL_PUSH_SERVICE_ACCOUNT is set. Google Pub/Sub OIDC auth stays disabled until both are configured."
   );
 }
 
@@ -3286,4 +3686,7 @@ module.exports = {
   sendAdminPush,
   leadPushBody,
   replyPushBody,
+  verifyGoogleOidcToken,
+  authenticateGmailWebhook,
+  resetGoogleOAuthCertCacheForTests,
 };

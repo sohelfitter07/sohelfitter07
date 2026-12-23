@@ -6,9 +6,9 @@ This runbook covers the 2026-12-22 release:
 
 - **Phase 1 — Security hotfix:** removed the shared desktop API key fallback,
   admin endpoints accept only Firebase admin ID tokens, deleted `/api/send-sms`
-  and `/api/log`, made the Gmail webhook fail closed with header-only
-  authentication, stopped logging raw customer email bodies/PII, and tightened
-  request limits.
+  and `/api/log`, made the Gmail webhook fail closed with Google Pub/Sub OIDC
+  bearer-token verification plus a header-only `X-Webhook-Token` fallback,
+  stopped logging raw customer email bodies/PII, and tightened request limits.
 - **Phase 2 — Financial correctness:** append-only payment ledger, transactional
   invoice number allocation, transactional/retry-safe communications, forward-only
   status guards, partial-payment invoice wording, recorded-amount receipts, and
@@ -35,7 +35,9 @@ chat, commit them, or bake them into the PWA/desktop build.
 | `ADMIN_APP_URL` | Existing | `https://admin-dashboard-chi-beryl-35.vercel.app` (push deep links + icons) |
 | `DISABLE_ADMIN_PUSH` | Optional | Leave unset or `false`; set `true` only to mute pushes in an emergency |
 | `CFR_FORM_KEY` | **Required** | Existing website form key, sent by the site as `X-Form-Key`; `/api/quote-request` fails closed (503) if unset |
-| `GMAIL_WEBHOOK_TOKEN` | **Required for Gmail webhook** | New high-entropy secret (for example `openssl rand -hex 32`); callers must send it in the `X-Webhook-Token` header. `/api/gmail-webhook` returns **401** for every request while unset, and query-string tokens are rejected |
+| `GMAIL_PUSH_AUDIENCE` | **Required for Pub/Sub OIDC** | Exact expected `aud` claim for Google Pub/Sub push tokens: `https://cfr-backend-1.onrender.com/api/gmail-webhook`. Must match the subscription's `--push-auth-token-audience` / Console **Audience** value exactly |
+| `GMAIL_PUSH_SERVICE_ACCOUNT` | **Required for Pub/Sub OIDC** | Service-account email attached to the Pub/Sub push subscription (expected `email` claim), e.g. `cfr-gmail-push@<PROJECT_ID>.iam.gserviceaccount.com` |
+| `GMAIL_WEBHOOK_TOKEN` | Optional (manual testing fallback) | High-entropy secret (for example `openssl rand -hex 32`) sent by manual callers in the `X-Webhook-Token` header. If unset, only valid Google Pub/Sub OIDC bearer tokens are accepted. Query-string tokens are always rejected |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | Existing | Service-account JSON after rotation (or `FIREBASE_PROJECT_ID` + `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY`) |
 | `EMAIL_USER` | Existing | Gmail mailbox used by `backend/services/gmailService.js` |
 | `GMAIL_SENDER_NAME` | Existing | Display name for outbound Gmail |
@@ -54,8 +56,11 @@ chat, commit them, or bake them into the PWA/desktop build.
 `TWILIO_*` variables are not used by the backend anymore (`/api/send-sms` was
 removed); remove them from Render if present.
 
-The startup log prints a warning if `CFR_FORM_KEY`, `GMAIL_WEBHOOK_TOKEN`, or
-both AI keys are missing. It never prints values.
+The startup log prints a warning/error if `CFR_FORM_KEY` is missing, if both AI
+keys are missing, or if Gmail webhook auth has neither a complete
+`GMAIL_PUSH_AUDIENCE` + `GMAIL_PUSH_SERVICE_ACCOUNT` pair nor
+`GMAIL_WEBHOOK_TOKEN` (or has only half of the OIDC pair). It never prints
+values.
 
 ---
 
@@ -65,9 +70,11 @@ The previous desktop installer embedded a shared key and sent it as
 `X-API-KEY`. That key is compromised by design and the backend no longer accepts
 it. Rotate it in this order so the app keeps working:
 
-1. **Before deploying:** set `GMAIL_WEBHOOK_TOKEN` (and optionally
-   `GEMINI_API_KEY`) in Render. Keep the old `API_KEY` / `EMAIL_API_KEY` values
-   in place only until the new backend and new desktop installer are live.
+1. **Before deploying:** set `GMAIL_PUSH_AUDIENCE` and
+   `GMAIL_PUSH_SERVICE_ACCOUNT` (for Google Pub/Sub OIDC), optionally
+   `GMAIL_WEBHOOK_TOKEN` (manual fallback), and optionally `GEMINI_API_KEY` in
+   Render. Keep the old `API_KEY` / `EMAIL_API_KEY` values in place only until
+   the new backend and new desktop installer are live.
 2. **Deploy the new backend** (push root repo to `main`, or Render → Manual
    Deploy → Deploy latest commit). Confirm the new routes are live (section 4).
 3. **Deploy the new PWA** to Vercel and **install the new Windows installer**
@@ -159,53 +166,171 @@ The old installer contained the hardcoded shared key; do not redistribute it.
 
 ---
 
-## 4. Gmail webhook (`GMAIL_WEBHOOK_TOKEN`)
+## 4. Gmail webhook authentication (Google Pub/Sub OIDC + manual token)
 
-`POST /api/gmail-webhook` now:
+`POST /api/gmail-webhook` accepts either credential below and returns **401**
+when neither is valid:
 
-- Rejects every request with **401** if `GMAIL_WEBHOOK_TOKEN` is unset (fail
-  closed).
-- Accepts the token **only** in the `X-Webhook-Token` request header
-  (constant-time comparison). `?token=` in the URL is rejected because query
-  strings end up in proxy/Render logs.
-- Authorizes **before** parsing/logging the payload, and logs only message/thread
-  ids, status, and error codes — never email bodies or customer PII.
+1. **Google Pub/Sub OIDC bearer token (production path):**
+   `Authorization: Bearer <JWT>`.
+   The backend verifies the RS256 signature against Google's public OAuth certs
+   at `https://www.googleapis.com/oauth2/v3/certs` (cached per the response's
+   `Cache-Control: max-age`; an unknown key ID triggers a rate-limited cert
+   refresh for key rotation), then requires:
+   - `iss` is `accounts.google.com` or `https://accounts.google.com`
+   - `aud` exactly matches `GMAIL_PUSH_AUDIENCE`
+   - `email` matches `GMAIL_PUSH_SERVICE_ACCOUNT` (case-insensitive exact)
+   - `email_verified` is `true`
+   - `alg` is `RS256`, `exp` is not expired (60 s clock skew allowed), and
+     `nbf`/`iat` are not in the future
+2. **Manual-testing fallback:** `X-Webhook-Token: <GMAIL_WEBHOOK_TOKEN>`
+   (constant-time comparison). Only accepted when `GMAIL_WEBHOOK_TOKEN` is set.
+   `?token=` in the URL is always rejected because query strings leak into
+   proxy/Render logs.
 
-Set the Render variable (a new random value, not the old API key):
+If an OIDC env var is missing/incomplete, the signature is invalid, or Google's
+certs cannot be fetched, OIDC fails closed with **401**. Authorization happens
+before payload handling/logging, and logs contain only message/thread ids,
+status, and non-sensitive error codes (for example `invalid-audience`,
+`invalid-email`, `certs-unavailable`) — never bearer tokens, raw email bodies,
+or customer PII.
+
+### Render variables
+
+In **Render → cfr-backend-1 → Environment**:
+
+| Variable | Value |
+| --- | --- |
+| `GMAIL_PUSH_AUDIENCE` | `https://cfr-backend-1.onrender.com/api/gmail-webhook` |
+| `GMAIL_PUSH_SERVICE_ACCOUNT` | `cfr-gmail-push@<PROJECT_ID>.iam.gserviceaccount.com` (the service account attached to the Pub/Sub subscription) |
+| `GMAIL_WEBHOOK_TOKEN` | Optional manual-testing fallback; generate a new random value with `openssl rand -hex 32` (not the old API key). If unset, only OIDC tokens are accepted |
+
+Save; Render redeploys the backend.
+
+### Enable OIDC on the Pub/Sub push subscription — gcloud
+
+Use the existing Gmail Pub/Sub push subscription (do not create a new topic or
+change the Gmail watch). Replace `<PROJECT_ID>` and
+`<your-gmail-push-subscription-id>` as needed:
 
 ```bash
-openssl rand -hex 32
+export PROJECT_ID="cfr-tracker"
+export SUBSCRIPTION_ID="<your-gmail-push-subscription-id>"
+export PUSH_ENDPOINT="https://cfr-backend-1.onrender.com/api/gmail-webhook"
+export PUSH_SA="cfr-gmail-push@${PROJECT_ID}.iam.gserviceaccount.com"
+export PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+export PUBSUB_AGENT="service-${PROJECT_NUMBER}@gcp-sa-pubsub.iam.gserviceaccount.com"
+gcloud config set project "$PROJECT_ID"
+
+# 1. Find the existing Gmail push subscription and confirm its topic/endpoint.
+gcloud pubsub subscriptions list --format='table(name, pushConfig.pushEndpoint)'
+
+# 2. Create the push-auth service account. Skip if reusing an existing account;
+#    in that case set PUSH_SA to that account's email instead.
+gcloud iam service-accounts create cfr-gmail-push \
+  --display-name="CFR Gmail Pub/Sub push"
+
+# 3. Allow Pub/Sub's service agent to mint OIDC tokens for the push-auth account.
+gcloud iam service-accounts add-iam-policy-binding "$PUSH_SA" \
+  --member="serviceAccount:${PUBSUB_AGENT}" \
+  --role="roles/iam.serviceAccountTokenCreator"
+
+# 4. Only if updating the subscription fails with a permission/actAs error,
+#    grant your own account Service Account User on the push-auth account:
+# gcloud iam service-accounts add-iam-policy-binding "$PUSH_SA" \
+#   --member="user:$(gcloud config get-value account)" \
+#   --role="roles/iam.serviceAccountUser"
+
+# 5. Enable authenticated push on the existing subscription. Specify all push
+#    flags together (endpoint, auth service account, audience).
+gcloud pubsub subscriptions update "$SUBSCRIPTION_ID" \
+  --push-endpoint="$PUSH_ENDPOINT" \
+  --push-auth-service-account="$PUSH_SA" \
+  --push-auth-token-audience="$PUSH_ENDPOINT"
+
+# 6. Confirm the resulting pushConfig.
+gcloud pubsub subscriptions describe "$SUBSCRIPTION_ID" \
+  --format='yaml(pushConfig)'
 ```
 
-Then paste it as `GMAIL_WEBHOOK_TOKEN` in Render → Environment and save.
+The description from step 6 should contain:
 
-**Caller requirement:** the caller must send `X-Webhook-Token: <token>`.
-A direct Google Cloud Pub/Sub push subscription cannot attach arbitrary custom
-headers, so if the existing Pub/Sub subscription currently pushes straight to
-`/api/gmail-webhook` (previously open or using `?token=`), it will start
-receiving 401s. Put a small authenticated relay in front (for example a Cloud
-Function/Run service triggered by Pub/Sub that forwards the request to Render
-with the `X-Webhook-Token` header), or configure whatever relay already calls
-this endpoint to include the header. Redeploy/repoint the subscription and test:
+```yaml
+pushConfig:
+  oidcToken:
+    audience: https://cfr-backend-1.onrender.com/api/gmail-webhook
+    serviceAccountEmail: cfr-gmail-push@cfr-tracker.iam.gserviceaccount.com
+  pushEndpoint: https://cfr-backend-1.onrender.com/api/gmail-webhook
+```
+
+### Enable OIDC on the Pub/Sub push subscription — Cloud Console
+
+1. Open **Pub/Sub → Subscriptions**:
+   <https://console.cloud.google.com/cloudpubsub/subscription> and select the
+   existing Gmail push subscription.
+2. If you need a new push-auth service account: **IAM & Admin → Service
+   Accounts → Create service account**, name it `cfr-gmail-push`, click
+   **Create and continue → Done** (no project roles are required), then copy
+   its email (`cfr-gmail-push@<PROJECT_ID>.iam.gserviceaccount.com`).
+3. Grant Pub/Sub's service agent permission to mint tokens for that account:
+   **IAM & Admin → Service Accounts → `cfr-gmail-push` → Permissions → Grant
+   access**. Set the new principal to
+   `service-<PROJECT_NUMBER>@gcp-sa-pubsub.iam.gserviceaccount.com` and the
+   role to **Service Account Token Creator** (`roles/iam.serviceAccountTokenCreator`),
+   then save. Alternatively grant that role to the same principal on the
+   project's **IAM** page.
+4. Return to the subscription and click **Edit**. Under **Delivery type** keep
+   **Push**, set **Endpoint URL** to
+   `https://cfr-backend-1.onrender.com/api/gmail-webhook`, check **Enable
+   authentication**, select `cfr-gmail-push@<PROJECT_ID>.iam.gserviceaccount.com`
+   as the **Service account**, and enter
+   `https://cfr-backend-1.onrender.com/api/gmail-webhook` in **Audience**
+   (this must match Render `GMAIL_PUSH_AUDIENCE` exactly; leaving Audience
+   blank defaults it to the push URL, which also works if the URL matches
+   exactly). Click **Update/Save**.
+5. If saving fails with a permission denied / `actAs` error, grant your own
+   Google account **Service Account User** on the push-auth service account
+   (or `iam.serviceAccounts.actAs`) and retry.
+
+### Verify the webhook
 
 ```bash
-# No token -> 401
-curl -s -o /dev/null -w 'no-header -> %{http_code}\n' -X POST \
+# No auth -> 401
+curl -s -o /dev/null -w 'no-auth -> %{http_code}\n' -X POST \
   https://cfr-backend-1.onrender.com/api/gmail-webhook \
   -H 'Content-Type: application/json' -d '{}'
 
-# Query token -> 401 (rejected)
+# Query token -> 401 (always rejected)
 curl -s -o /dev/null -w 'query-token -> %{http_code}\n' -X POST \
   'https://cfr-backend-1.onrender.com/api/gmail-webhook?token=wrong' \
   -H 'Content-Type: application/json' -d '{}'
 
-# Header token -> 200 (empty Pub/Sub payload is ignored)
-curl -s -o /dev/null -w 'header -> %{http_code}\n' -X POST \
+# Manual fallback token -> 200 (empty payload is ignored)
+curl -s -o /dev/null -w 'header-token -> %{http_code}\n' -X POST \
   https://cfr-backend-1.onrender.com/api/gmail-webhook \
   -H 'Content-Type: application/json' \
   -H "X-Webhook-Token: $GMAIL_WEBHOOK_TOKEN" \
   -d '{}'
+
+# OIDC bearer -> 200 (manual end-to-end check). Requires permission to
+# impersonate the push-auth service account (for example Token Creator), and
+# --include-email is required so the email/email_verified claims are present.
+OIDC_TOKEN="$(gcloud auth print-identity-token \
+  --impersonate-service-account="cfr-gmail-push@cfr-tracker.iam.gserviceaccount.com" \
+  --audiences="https://cfr-backend-1.onrender.com/api/gmail-webhook" \
+  --include-email)"
+curl -s -o /dev/null -w 'oidc -> %{http_code}\n' -X POST \
+  https://cfr-backend-1.onrender.com/api/gmail-webhook \
+  -H "Authorization: Bearer $OIDC_TOKEN" \
+  -H 'Content-Type: application/json' -d '{}'
 ```
+
+Finally send a test email to the monitored Gmail mailbox and confirm Render logs
+show `[GMAIL WEBHOOK] Notification received` and the reply/lead is processed. If
+Pub/Sub deliveries get 401, check the Render log's parenthesized failure reason
+against the subscription's audience and service account (they must match
+`GMAIL_PUSH_AUDIENCE` and `GMAIL_PUSH_SERVICE_ACCOUNT`), and confirm the Pub/Sub
+service agent has **Service Account Token Creator**.
 
 ---
 
@@ -335,9 +460,11 @@ Run these after Render + Vercel + desktop deployment are complete.
       Bearer token (and 401 with the old `X-API-KEY`); a non-admin or
       unverified admin token returns 403.
 - [ ] `/api/send-sms` and `/api/log` return 404.
-- [ ] `/api/gmail-webhook` returns 401 without `X-Webhook-Token` or with
-      `?token=`; with the header and a test reply, the reply is stored and
-      Render logs show only ids/status.
+- [ ] `/api/gmail-webhook` returns 401 with no auth, a wrong `X-Webhook-Token`,
+      `?token=`, or an invalid OIDC bearer; a valid `X-Webhook-Token` or
+      Google-signed Pub/Sub OIDC bearer (`aud`/`email` matching Render) returns
+      200 for an empty payload, a real test reply is stored, and Render logs
+      show only ids/status/reason codes.
 - [ ] Old desktop installer/key no longer works against admin endpoints;
       new installer signs in and sends email/push/AI successfully.
 - [ ] Record a partial payment, then a second payment: invoice PDF/email show

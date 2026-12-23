@@ -3,6 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
+const crypto = require("crypto");
 const Module = require("module");
 
 const repoRoot = path.join(__dirname, "..", "..");
@@ -472,9 +473,16 @@ async function runBackendTests() {
     return originalLoad.apply(this, arguments);
   };
 
+  const TEST_GMAIL_PUSH_AUDIENCE =
+    "https://cfr-backend-1.onrender.com/api/gmail-webhook";
+  const TEST_GMAIL_PUSH_SERVICE_ACCOUNT =
+    "gmail-push@cfr-tracker.iam.gserviceaccount.com";
+
   process.env.CFR_FORM_KEY = "test-form-key";
   process.env.DISABLE_ADMIN_PUSH = "true";
   process.env.GMAIL_WEBHOOK_TOKEN = "test-webhook-token";
+  process.env.GMAIL_PUSH_AUDIENCE = TEST_GMAIL_PUSH_AUDIENCE;
+  process.env.GMAIL_PUSH_SERVICE_ACCOUNT = TEST_GMAIL_PUSH_SERVICE_ACCOUNT;
 
   let serverModule;
   try {
@@ -495,6 +503,9 @@ async function runBackendTests() {
       options.token === undefined ? "test-webhook-token" : options.token;
     if (token !== null) {
       headers["X-Webhook-Token"] = token;
+    }
+    if (options.authorization) {
+      headers.Authorization = options.authorization;
     }
     const pathSuffix = options.query || "";
     const response = await fetch(`${baseUrl}/api/gmail-webhook${pathSuffix}`, {
@@ -543,10 +554,13 @@ async function runBackendTests() {
     return { status: response.status, body: await response.json() };
   }
 
-  // Intercept only outbound AI-provider requests so the server's global fetch
-  // can be mocked while test requests still hit the local HTTP server.
+  // Intercept outbound AI-provider and Google OAuth cert requests so the
+  // server's global fetch can be mocked while test requests still hit the
+  // local HTTP server.
   let aiRequestHandler = null;
   let aiRequests = [];
+  let googleCertsHandler = null;
+  let googleCertsRequests = 0;
   const originalFetch = global.fetch;
   global.fetch = (input, init) => {
     const url =
@@ -560,6 +574,13 @@ async function runBackendTests() {
         throw new Error(`Unexpected AI request: ${url}`);
       }
       return Promise.resolve(aiRequestHandler(url, init));
+    }
+    if (url === "https://www.googleapis.com/oauth2/v3/certs") {
+      googleCertsRequests += 1;
+      if (!googleCertsHandler) {
+        throw new Error(`Unexpected Google certs request: ${url}`);
+      }
+      return Promise.resolve(googleCertsHandler(url, init));
     }
     return originalFetch(input, init);
   };
@@ -580,10 +601,10 @@ async function runBackendTests() {
     }
   }
 
-  function jsonResponse(body, status = 200) {
+  function jsonResponse(body, status = 200, headers = {}) {
     return new Response(JSON.stringify(body), {
       status,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...headers },
     });
   }
 
@@ -595,6 +616,69 @@ async function runBackendTests() {
 
   function groqTextResponse(text) {
     return jsonResponse({ choices: [{ message: { content: text } }] });
+  }
+
+  const googleSigningKey = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+  });
+  const googlePublicJwk = googleSigningKey.publicKey.export({ format: "jwk" });
+  const TEST_GOOGLE_KID = "test-google-key-1";
+  const rotatedSigningKey = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+  });
+  const rotatedPublicJwk = rotatedSigningKey.publicKey.export({ format: "jwk" });
+  const TEST_ROTATED_GOOGLE_KID = "test-google-key-2";
+
+  function googleJwk(kid, jwk) {
+    return {
+      kid,
+      kty: "RSA",
+      alg: "RS256",
+      use: "sig",
+      n: jwk.n,
+      e: jwk.e,
+    };
+  }
+
+  let activeGoogleKeys = [
+    googleJwk(TEST_GOOGLE_KID, googlePublicJwk),
+  ];
+  googleCertsHandler = () =>
+    jsonResponse(
+      { keys: activeGoogleKeys },
+      200,
+      { "Cache-Control": "public, max-age=600" }
+    );
+
+  function encodeJwtSegment(value) {
+    return Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+  }
+
+  function signTestOidcToken(overrides = {}) {
+    const now = Math.floor(Date.now() / 1000);
+    const header = {
+      alg: "RS256",
+      typ: "JWT",
+      kid: TEST_GOOGLE_KID,
+      ...(overrides.header || {}),
+    };
+    const claims = {
+      iss: "https://accounts.google.com",
+      aud: TEST_GMAIL_PUSH_AUDIENCE,
+      email: TEST_GMAIL_PUSH_SERVICE_ACCOUNT,
+      email_verified: true,
+      iat: now,
+      exp: now + 3600,
+      ...(overrides.claims || {}),
+    };
+    const signingInput = `${encodeJwtSegment(header)}.${encodeJwtSegment(
+      claims
+    )}`;
+    const key = overrides.privateKey || googleSigningKey.privateKey;
+    const signature = crypto
+      .sign("RSA-SHA256", Buffer.from(signingInput, "ascii"), key)
+      .toString("base64url");
+    return `${signingInput}.${signature}`;
   }
 
   const adminHeaders = { Authorization: "Bearer test-admin-token" };
@@ -643,6 +727,258 @@ async function runBackendTests() {
       assert.strictEqual(fetchCount, 0, "unauthorized webhook never reads Gmail");
     } finally {
       gmailStub.fetchLatestMessageForHistory = originalFetchLatest;
+    }
+
+    // 0a2. Google Pub/Sub OIDC bearer tokens are verified against Google's
+    // public OAuth certs, with issuer/audience/email/expiry checks.
+    const resetGoogleCertCache =
+      serverModule.resetGoogleOAuthCertCacheForTests;
+    resetGoogleCertCache();
+    googleCertsRequests = 0;
+
+    let oidcFetchCount = 0;
+    const originalFetchForOidc = gmailStub.fetchLatestMessageForHistory;
+    gmailStub.fetchLatestMessageForHistory = async (...args) => {
+      oidcFetchCount += 1;
+      return originalFetchForOidc(...args);
+    };
+    try {
+      const validToken = signTestOidcToken();
+      result = await postWebhook(null, {
+        token: null,
+        authorization: `Bearer ${validToken}`,
+      });
+      assert.strictEqual(result.status, 200, "valid Google OIDC token accepted");
+      assert.strictEqual(
+        googleCertsRequests,
+        1,
+        "Google OAuth certs fetched for the first OIDC request"
+      );
+      assert.strictEqual(
+        oidcFetchCount,
+        1,
+        "valid OIDC request reaches Gmail handler"
+      );
+
+      result = await postWebhook(null, {
+        token: null,
+        authorization: `Bearer ${signTestOidcToken({
+          claims: { iss: "accounts.google.com" },
+        })}`,
+      });
+      assert.strictEqual(
+        result.status,
+        200,
+        "accounts.google.com issuer accepted"
+      );
+      assert.strictEqual(
+        googleCertsRequests,
+        1,
+        "cached Google certs reused"
+      );
+
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const rejectedTokens = [
+        ["garbage bearer", "not-a-jwt"],
+        [
+          "bad signature",
+          signTestOidcToken({ privateKey: rotatedSigningKey.privateKey }),
+        ],
+        ["alg none", signTestOidcToken({ header: { alg: "none" } })],
+        ["unknown kid", signTestOidcToken({ header: { kid: "unknown-kid" } })],
+        [
+          "wrong issuer",
+          signTestOidcToken({ claims: { iss: "https://evil.example" } }),
+        ],
+        [
+          "missing issuer",
+          signTestOidcToken({ claims: { iss: undefined } }),
+        ],
+        [
+          "wrong audience",
+          signTestOidcToken({ claims: { aud: "https://example.com/other" } }),
+        ],
+        [
+          "wrong audience array",
+          signTestOidcToken({
+            claims: { aud: ["https://example.com/other"] },
+          }),
+        ],
+        [
+          "wrong email",
+          signTestOidcToken({
+            claims: { email: "other@cfr-tracker.iam.gserviceaccount.com" },
+          }),
+        ],
+        [
+          "email not verified",
+          signTestOidcToken({ claims: { email_verified: false } }),
+        ],
+        [
+          "missing email_verified",
+          signTestOidcToken({ claims: { email_verified: undefined } }),
+        ],
+        [
+          "expired token",
+          signTestOidcToken({ claims: { exp: nowSeconds - 3600 } }),
+        ],
+        [
+          "future nbf",
+          signTestOidcToken({ claims: { nbf: nowSeconds + 3600 } }),
+        ],
+        [
+          "future iat",
+          signTestOidcToken({ claims: { iat: nowSeconds + 3600 } }),
+        ],
+        ["missing exp", signTestOidcToken({ claims: { exp: undefined } })],
+      ];
+
+      const oidcFetchCountBeforeRejected = oidcFetchCount;
+
+      for (const [label, token] of rejectedTokens) {
+        result = await postWebhook(null, {
+          token: null,
+          authorization: `Bearer ${token}`,
+        });
+        assert.strictEqual(result.status, 401, `${label} rejected with 401`);
+        assert.strictEqual(result.body.error, "Unauthorized");
+      }
+      assert.strictEqual(
+        oidcFetchCount,
+        oidcFetchCountBeforeRejected,
+        "rejected OIDC tokens never reach Gmail handler"
+      );
+      assert.strictEqual(
+        googleCertsRequests,
+        1,
+        "invalid tokens with known/unknown kids do not hammer cert endpoint"
+      );
+
+      // Manual X-Webhook-Token fallback still works, even with a bad bearer.
+      result = await postWebhook(null, {
+        authorization: "Bearer not-a-jwt",
+      });
+      assert.strictEqual(
+        result.status,
+        200,
+        "X-Webhook-Token fallback still accepted"
+      );
+
+      // A valid OIDC bearer also works when a stale fallback header is sent.
+      result = await postWebhook(null, {
+        token: "wrong-token",
+        authorization: `Bearer ${validToken}`,
+      });
+      assert.strictEqual(
+        result.status,
+        200,
+        "valid OIDC accepted despite wrong fallback token"
+      );
+
+      // Missing/incomplete OIDC env fails closed; the token fallback remains
+      // usable while GMAIL_WEBHOOK_TOKEN is configured.
+      const savedPushAudience = process.env.GMAIL_PUSH_AUDIENCE;
+      const savedPushServiceAccount = process.env.GMAIL_PUSH_SERVICE_ACCOUNT;
+      const savedWebhookToken = process.env.GMAIL_WEBHOOK_TOKEN;
+
+      delete process.env.GMAIL_PUSH_AUDIENCE;
+      result = await postWebhook(null, {
+        token: null,
+        authorization: `Bearer ${validToken}`,
+      });
+      assert.strictEqual(
+        result.status,
+        401,
+        "missing GMAIL_PUSH_AUDIENCE rejects OIDC"
+      );
+      result = await postWebhook(null);
+      assert.strictEqual(
+        result.status,
+        200,
+        "token fallback works while audience is unset"
+      );
+      process.env.GMAIL_PUSH_AUDIENCE = savedPushAudience;
+
+      delete process.env.GMAIL_PUSH_SERVICE_ACCOUNT;
+      result = await postWebhook(null, {
+        token: null,
+        authorization: `Bearer ${validToken}`,
+      });
+      assert.strictEqual(
+        result.status,
+        401,
+        "missing GMAIL_PUSH_SERVICE_ACCOUNT rejects OIDC"
+      );
+      process.env.GMAIL_PUSH_SERVICE_ACCOUNT = savedPushServiceAccount;
+
+      delete process.env.GMAIL_WEBHOOK_TOKEN;
+      delete process.env.GMAIL_PUSH_AUDIENCE;
+      delete process.env.GMAIL_PUSH_SERVICE_ACCOUNT;
+      result = await postWebhook(null, {
+        token: "test-webhook-token",
+        authorization: `Bearer ${validToken}`,
+      });
+      assert.strictEqual(
+        result.status,
+        401,
+        "webhook fails closed when no auth method is configured"
+      );
+      process.env.GMAIL_WEBHOOK_TOKEN = savedWebhookToken;
+      process.env.GMAIL_PUSH_AUDIENCE = savedPushAudience;
+      process.env.GMAIL_PUSH_SERVICE_ACCOUNT = savedPushServiceAccount;
+
+      // Cert fetch failures fail closed (401), not 500.
+      resetGoogleCertCache();
+      const workingGoogleCertsHandler = googleCertsHandler;
+      googleCertsHandler = () => jsonResponse({ error: "down" }, 500);
+      result = await postWebhook(null, {
+        token: null,
+        authorization: `Bearer ${validToken}`,
+      });
+      assert.strictEqual(
+        result.status,
+        401,
+        "Google certs HTTP failure rejects OIDC"
+      );
+      googleCertsHandler = () => {
+        throw new Error("network down");
+      };
+      result = await postWebhook(null, {
+        token: null,
+        authorization: `Bearer ${validToken}`,
+      });
+      assert.strictEqual(
+        result.status,
+        401,
+        "Google certs network failure rejects OIDC"
+      );
+      googleCertsHandler = workingGoogleCertsHandler;
+
+      // Key rotation: a fresh kid from a refreshed JWK set is accepted.
+      resetGoogleCertCache();
+      activeGoogleKeys = [
+        googleJwk(TEST_ROTATED_GOOGLE_KID, rotatedPublicJwk),
+      ];
+      googleCertsRequests = 0;
+      result = await postWebhook(null, {
+        token: null,
+        authorization: `Bearer ${signTestOidcToken({
+          header: { kid: TEST_ROTATED_GOOGLE_KID },
+          privateKey: rotatedSigningKey.privateKey,
+        })}`,
+      });
+      assert.strictEqual(
+        result.status,
+        200,
+        "rotated Google OIDC key accepted after cert refresh"
+      );
+      assert.strictEqual(
+        googleCertsRequests,
+        1,
+        "rotated JWK set fetched once"
+      );
+    } finally {
+      gmailStub.fetchLatestMessageForHistory = originalFetchForOidc;
     }
 
     // 0b. Removed legacy routes are gone.

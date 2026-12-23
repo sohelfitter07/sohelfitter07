@@ -67,16 +67,19 @@ Firebase / Google Cloud Console (and then redeployed):
    `NEXT_PUBLIC_FIREBASE_VAPID_KEY` in Vercel Production + `.env.local`.
 3. **Deploy the backend to Render** (or push the root repo so Render
    auto-deploys) and set its environment variables — see
-   `SECURITY-AND-AI-REPLY-SETUP.md` for the current table (`GMAIL_WEBHOOK_TOKEN`,
-   `CFR_FORM_KEY`, AI keys, and removing the obsolete `API_KEY` /
-   `EMAIL_API_KEY`).
+   `SECURITY-AND-AI-REPLY-SETUP.md` for the current table (`GMAIL_PUSH_AUDIENCE`,
+   `GMAIL_PUSH_SERVICE_ACCOUNT`, `GMAIL_WEBHOOK_TOKEN`, `CFR_FORM_KEY`, AI keys,
+   and removing the obsolete `API_KEY` / `EMAIL_API_KEY`).
 4. **Rotate the exposed Firebase service-account key** in Google Cloud IAM and
    update Render. The old Vercel deployments that served the leaked file have
    already been deleted and the current deployment returns 404 (see
    “Security: exposed service account key” below).
-5. **Set `GMAIL_WEBHOOK_TOKEN` and `GEMINI_API_KEY`** in Render
-   (`SECURITY-AND-AI-REPLY-SETUP.md` sections 1, 4, 5). The Gmail webhook now
-   fails closed and requires the `X-Webhook-Token` header; AI routes return 503
+5. **Set `GMAIL_PUSH_AUDIENCE`, `GMAIL_PUSH_SERVICE_ACCOUNT`, optional
+   `GMAIL_WEBHOOK_TOKEN`, and `GEMINI_API_KEY`** in Render
+   (`SECURITY-AND-AI-REPLY-SETUP.md` sections 1, 4, 5), and enable OIDC
+   authentication on the Google Pub/Sub push subscription. The Gmail webhook
+   fails closed (401) unless either a valid Google Pub/Sub OIDC bearer token or
+   the `X-Webhook-Token` fallback header is presented; AI routes return 503
    until a Gemini (or optional Groq) key is configured.
 
 ---
@@ -104,9 +107,12 @@ Firebase / Google Cloud Console (and then redeployed):
   `iam.serviceAccountKeys.*`.
 - Render backend runs the 2026-12-22 security + AI code from the latest root
   `origin/main` commit. Shared `X-API-KEY` admin auth, `/api/send-sms`, and
-  `/api/log` are removed; `/api/gmail-webhook` requires `X-Webhook-Token`;
-  `/api/ai/draft-reply` and `/api/ai/transcribe` require Firebase admin ID
-  tokens. Render env changes are listed in `SECURITY-AND-AI-REPLY-SETUP.md`.
+  `/api/log` are removed; `/api/gmail-webhook` accepts Google Pub/Sub OIDC
+  bearer tokens (verified against Google's OAuth certs; requires
+  `GMAIL_PUSH_AUDIENCE` + `GMAIL_PUSH_SERVICE_ACCOUNT`) or the manual
+  `X-Webhook-Token` fallback; `/api/ai/draft-reply` and `/api/ai/transcribe`
+  require Firebase admin ID tokens. Render env changes are listed in
+  `SECURITY-AND-AI-REPLY-SETUP.md`.
 - The rebuilt Windows installer (3,777,726 bytes, SHA-256
   `d9ac26b8206e5e56b0d0238ce17b682743afa1854b5e1296c86f688ecaed7e6a`) is on
   the Windows Desktop. It uses Firebase ID tokens (no hardcoded shared key),
@@ -324,7 +330,9 @@ Environment variables (Render → service → Environment) — see
 | `ADMIN_APP_URL` | `https://admin-dashboard-chi-beryl-35.vercel.app` (used for push deep links + icons) |
 | `DISABLE_ADMIN_PUSH` | Leave unset or `false`. Set `true` only to mute pushes in an emergency. |
 | `CFR_FORM_KEY` | Existing website form key, sent as `X-Form-Key` |
-| `GMAIL_WEBHOOK_TOKEN` | New secret sent by callers in the `X-Webhook-Token` header; `/api/gmail-webhook` fails closed (401) and rejects query-string tokens when unset/wrong |
+| `GMAIL_PUSH_AUDIENCE` | Exact expected `aud` claim for Google Pub/Sub OIDC push tokens: `https://cfr-backend-1.onrender.com/api/gmail-webhook` (must match the subscription's audience) |
+| `GMAIL_PUSH_SERVICE_ACCOUNT` | Push-auth service-account email expected in the OIDC `email` claim, e.g. `cfr-gmail-push@<PROJECT_ID>.iam.gserviceaccount.com` |
+| `GMAIL_WEBHOOK_TOKEN` | Optional manual-testing fallback header `X-Webhook-Token`; `/api/gmail-webhook` fails closed (401) when neither OIDC nor fallback is valid, and always rejects query-string tokens and bad OIDC tokens |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | New service-account JSON after rotation (or `FIREBASE_PROJECT_ID` + `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY`) |
 | Gmail OAuth variables | Existing `EMAIL_USER`, `GMAIL_SENDER_NAME`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` used by `backend/services/gmailService.js` |
 | `GEMINI_API_KEY` | Free Google AI Studio key (server-only); required for AI drafting/transcription unless `GROQ_API_KEY` is set |
