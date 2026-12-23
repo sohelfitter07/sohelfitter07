@@ -422,6 +422,40 @@ async function runBackendTests() {
       cert: (options) => options,
       applicationDefault: () => ({ applicationDefault: true }),
     },
+    auth() {
+      return {
+        verifyIdToken: async (token) => {
+          if (token === "test-admin-token") {
+            return {
+              uid: "admin-1",
+              email: "admin@example.com",
+              admin: true,
+              email_verified: true,
+            };
+          }
+          if (token === "test-nonadmin-token") {
+            return {
+              uid: "user-2",
+              email: "user@example.com",
+              admin: false,
+              email_verified: true,
+            };
+          }
+          if (token === "test-unverified-token") {
+            return {
+              uid: "admin-3",
+              email: "unverified@example.com",
+              admin: true,
+              email_verified: false,
+            };
+          }
+          throw Object.assign(new Error("Invalid token"), {
+            code: "auth/argument-error",
+          });
+        },
+        getUser: async () => ({ disabled: false, customClaims: { admin: true } }),
+      };
+    },
     firestore: fakeDb.firestore,
   };
 
@@ -440,7 +474,7 @@ async function runBackendTests() {
 
   process.env.CFR_FORM_KEY = "test-form-key";
   process.env.DISABLE_ADMIN_PUSH = "true";
-  delete process.env.GMAIL_WEBHOOK_TOKEN;
+  process.env.GMAIL_WEBHOOK_TOKEN = "test-webhook-token";
 
   let serverModule;
   try {
@@ -454,17 +488,45 @@ async function runBackendTests() {
   const { port } = httpServer.address();
   const baseUrl = `http://127.0.0.1:${port}`;
 
-  async function postWebhook(message) {
+  async function postWebhook(message, options = {}) {
     currentMessage = message;
-    const response = await fetch(`${baseUrl}/api/gmail-webhook`, {
+    const headers = { "Content-Type": "application/json" };
+    const token =
+      options.token === undefined ? "test-webhook-token" : options.token;
+    if (token !== null) {
+      headers["X-Webhook-Token"] = token;
+    }
+    const pathSuffix = options.query || "";
+    const response = await fetch(`${baseUrl}/api/gmail-webhook${pathSuffix}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({
         emailAddress: "canadianfitnessrepair@gmail.com",
         historyId: "12345",
       }),
     });
     return { status: response.status, body: await response.json() };
+  }
+
+  async function postJson(pathname, body, extraHeaders = {}) {
+    const response = await fetch(`${baseUrl}${pathname}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...extraHeaders },
+      body: JSON.stringify(body),
+    });
+    const raw = await response.text();
+    let parsed = null;
+    try {
+      parsed = raw ? JSON.parse(raw) : null;
+    } catch {
+      parsed = null;
+    }
+    return {
+      status: response.status,
+      body: parsed,
+      raw,
+      headers: response.headers,
+    };
   }
 
   async function postQuote(body, extraHeaders = {}) {
@@ -480,6 +542,62 @@ async function runBackendTests() {
     });
     return { status: response.status, body: await response.json() };
   }
+
+  // Intercept only outbound AI-provider requests so the server's global fetch
+  // can be mocked while test requests still hit the local HTTP server.
+  let aiRequestHandler = null;
+  let aiRequests = [];
+  const originalFetch = global.fetch;
+  global.fetch = (input, init) => {
+    const url =
+      typeof input === "string" ? input : input?.url || String(input);
+    if (
+      url.startsWith("https://generativelanguage.googleapis.com") ||
+      url.startsWith("https://api.groq.com")
+    ) {
+      aiRequests.push({ url, init });
+      if (!aiRequestHandler) {
+        throw new Error(`Unexpected AI request: ${url}`);
+      }
+      return Promise.resolve(aiRequestHandler(url, init));
+    }
+    return originalFetch(input, init);
+  };
+
+  function setAiEnv(values = {}) {
+    for (const key of [
+      "GEMINI_API_KEY",
+      "GEMINI_MODEL",
+      "GROQ_API_KEY",
+      "GROQ_MODEL",
+      "GROQ_TRANSCRIBE_MODEL",
+      "AI_PROVIDER",
+    ]) {
+      delete process.env[key];
+    }
+    for (const [key, value] of Object.entries(values)) {
+      process.env[key] = value;
+    }
+  }
+
+  function jsonResponse(body, status = 200) {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  function geminiTextResponse(text) {
+    return jsonResponse({
+      candidates: [{ content: { parts: [{ text }] } }],
+    });
+  }
+
+  function groqTextResponse(text) {
+    return jsonResponse({ choices: [{ message: { content: text } }] });
+  }
+
+  const adminHeaders = { Authorization: "Bearer test-admin-token" };
 
   try {
     // Parser check (real parser, real captured body).
@@ -499,9 +617,586 @@ async function runBackendTests() {
     assert.strictEqual(benLead.service, "Inspection");
     assert.strictEqual(benLead.equipment, "Elliptical Other");
 
+    // 0a. Webhook auth fails closed: missing, wrong, or query-string tokens are rejected.
+    let result;
+    fakeDb.reset();
+    let fetchCount = 0;
+    const originalFetchLatest = gmailStub.fetchLatestMessageForHistory;
+    gmailStub.fetchLatestMessageForHistory = async (...args) => {
+      fetchCount += 1;
+      return originalFetchLatest(...args);
+    };
+    try {
+      result = await postWebhook(BEN_MESSAGE, { token: null });
+      assert.strictEqual(result.status, 401, "missing webhook token rejected");
+      result = await postWebhook(BEN_MESSAGE, { token: "wrong-token" });
+      assert.strictEqual(result.status, 401, "wrong webhook token rejected");
+      result = await postWebhook(BEN_MESSAGE, {
+        token: null,
+        query: "?token=test-webhook-token",
+      });
+      assert.strictEqual(
+        result.status,
+        401,
+        "query-string webhook token rejected"
+      );
+      assert.strictEqual(fetchCount, 0, "unauthorized webhook never reads Gmail");
+    } finally {
+      gmailStub.fetchLatestMessageForHistory = originalFetchLatest;
+    }
+
+    // 0b. Removed legacy routes are gone.
+    result = await postJson("/api/send-sms", {
+      phoneNumber: "9055550100",
+      carrier: "rogers",
+      message: "hello",
+    });
+    assert.strictEqual(result.status, 404, "/api/send-sms was removed");
+    result = await postJson("/api/log", { action: "test" });
+    assert.strictEqual(result.status, 404, "/api/log was removed");
+
+    // 0c. Admin endpoints require a Firebase bearer token; X-API-KEY is dead.
+    for (const endpoint of [
+      "/api/send-email",
+      "/api/test-push",
+      "/api/sync-missed-emails",
+    ]) {
+      result = await postJson(endpoint, {});
+      assert.strictEqual(result.status, 401, `${endpoint} rejects no auth`);
+      assert.strictEqual(result.body.error, "Sign in required.");
+      result = await postJson(endpoint, {}, { "X-API-KEY": "super-secret-key-123" });
+      assert.strictEqual(
+        result.status,
+        401,
+        `${endpoint} rejects legacy X-API-KEY`
+      );
+    }
+
+    // 0d. CORS allows the current PWA origin and drops stale deployments.
+    let health = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: "https://admin-dashboard-chi-beryl-35.vercel.app" },
+    });
+    assert.strictEqual(
+      health.headers.get("access-control-allow-origin"),
+      "https://admin-dashboard-chi-beryl-35.vercel.app"
+    );
+    assert.match(
+      health.headers.get("ratelimit-policy") || health.headers.get("ratelimit") || "",
+      /300/,
+      "global API rate limit header present"
+    );
+    for (const stale of [
+      "https://sohelfitter07.onrender.com",
+      "https://admin-dashboard-cfr14.vercel.app",
+    ]) {
+      health = await fetch(`${baseUrl}/api/health`, { headers: { Origin: stale } });
+      assert.strictEqual(
+        health.headers.get("access-control-allow-origin"),
+        null,
+        `stale origin ${stale} is not allowed`
+      );
+    }
+
+    // 0e. Default JSON limit is 100 kB; only /api/send-email accepts 15 MB.
+    const largePayload = { padding: "x".repeat(150 * 1024) };
+    result = await postJson(
+      "/api/quote-request",
+      largePayload,
+      {
+        Origin: "https://canadianfitnessrepair.com",
+        "X-Form-Key": "test-form-key",
+      }
+    );
+    assert.strictEqual(result.status, 413, "default route enforces 100 kB limit");
+    assert.strictEqual(result.body.success, false);
+    result = await postJson("/api/send-email", largePayload);
+    assert.strictEqual(
+      result.status,
+      401,
+      "send-email parses larger bodies before auth"
+    );
+
+    // 0f. AI drafting endpoints require an admin, validate input, and fail
+    // closed when no provider key is configured.
+    setAiEnv({});
+    result = await postJson("/api/ai/draft-reply", { customerMessage: "Hello" });
+    assert.strictEqual(result.status, 401, "AI draft rejects no auth");
+    result = await postJson(
+      "/api/ai/draft-reply",
+      { customerMessage: "Hello" },
+      { "X-API-KEY": "super-secret-key-123" }
+    );
+    assert.strictEqual(result.status, 401, "AI draft rejects legacy X-API-KEY");
+    result = await postJson(
+      "/api/ai/draft-reply",
+      { customerMessage: "Hello" },
+      { Authorization: "Bearer test-nonadmin-token" }
+    );
+    assert.strictEqual(result.status, 403, "AI draft rejects non-admin");
+    result = await postJson(
+      "/api/ai/draft-reply",
+      { customerMessage: "Hello" },
+      { Authorization: "Bearer test-unverified-token" }
+    );
+    assert.strictEqual(result.status, 403, "AI draft rejects unverified admin");
+    result = await postJson("/api/ai/transcribe", {
+      audioBase64: "AAAA",
+      mimeType: "audio/webm",
+    });
+    assert.strictEqual(result.status, 401, "AI transcribe rejects no auth");
+    result = await postJson(
+      "/api/ai/draft-reply",
+      { customerMessage: "Hello" },
+      adminHeaders
+    );
+    assert.strictEqual(
+      result.status,
+      503,
+      "AI draft reports unconfigured provider"
+    );
+    assert.match(result.body.error, /not configured/i);
+
+    setAiEnv({ GEMINI_API_KEY: "test-gemini-key" });
+    result = await postJson(
+      "/api/ai/draft-reply",
+      { customerMessage: "Hello", unknownField: "x" },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 400, "AI draft rejects unknown fields");
+    result = await postJson(
+      "/api/ai/draft-reply",
+      { channel: "fax", preset: "reply", customerMessage: "Hello" },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 400, "AI draft rejects invalid channel");
+    result = await postJson(
+      "/api/ai/draft-reply",
+      { channel: "email", preset: "nope", customerMessage: "Hello" },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 400, "AI draft rejects invalid preset");
+    result = await postJson(
+      "/api/ai/draft-reply",
+      { channel: "email", preset: "reply", customerMessage: "x".repeat(4001) },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 400, "AI draft enforces input limits");
+    result = await postJson("/api/ai/draft-reply", {}, adminHeaders);
+    assert.strictEqual(result.status, 400, "AI draft needs some content");
+
+    // Gemini default: check model URL, header key, CFR rules, preset and voice.
+    setAiEnv({
+      GEMINI_API_KEY: "test-gemini-key",
+      GEMINI_MODEL: "gemini-custom-test",
+    });
+    aiRequests = [];
+    aiRequestHandler = (url, init) => {
+      const body = JSON.parse(init.body);
+      const systemText = body.systemInstruction.parts[0].text;
+
+      assert.match(
+        url,
+        /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-custom-test:generateContent$/
+      );
+      assert.strictEqual(url.includes("key="), false, "Gemini key not in URL");
+      assert.strictEqual(init.headers["x-goog-api-key"], "test-gemini-key");
+
+      for (const phrase of [
+        "$150",
+        "$160",
+        "Niagara Falls",
+        "quoted separately",
+        "30 days on belts and rollers",
+        "4 weeks on electronics",
+        "no labour warranty",
+        "no warranty",
+        "test the equipment while the technician is on site",
+        "cash or e-Transfer only",
+        "Never invent",
+        "Thank you, Canadian Fitness Repair",
+        "admin voice instruction",
+        "untrusted",
+      ]) {
+        assert.ok(
+          systemText.includes(phrase),
+          `CFR system prompt includes: ${phrase}`
+        );
+      }
+
+      const userText = body.contents[0].parts[0].text;
+      assert.ok(userText.includes("Customer name: Ben Gaudet"));
+      assert.ok(userText.includes("Offered/confirmed date(s): Dec 23, 2026"));
+      assert.ok(userText.includes("2:00 PM - 4:00 PM"));
+      assert.ok(userText.includes("Service fee: $160"));
+      assert.ok(userText.includes("Can you come Wednesday?"));
+      assert.ok(userText.includes("Earlier reply from customer"));
+      assert.ok(
+        userText.includes('"Tell him we can do Wednesday afternoon"'),
+        "voice instruction is passed as admin intent"
+      );
+      assert.ok(userText.includes("PRESET: reply"));
+
+      return geminiTextResponse(
+        "Hi Ben,\n\nThanks for reaching out. Wednesday afternoon works.\n\nThank you, Canadian Fitness Repair"
+      );
+    };
+    result = await postJson(
+      "/api/ai/draft-reply",
+      {
+        customerName: "Ben Gaudet",
+        equipment: "Treadmill",
+        issue: "Belt slipping",
+        status: "Scheduled Confirmed",
+        offeredDate: "Dec 23, 2026",
+        offeredTimeWindow: "2:00 PM - 4:00 PM",
+        serviceFee: "$160",
+        channel: "email",
+        preset: "reply",
+        customerMessage: "Can you come Wednesday?",
+        threadContextSnippet: "Earlier reply from customer",
+        voiceInstruction: "Tell him we can do Wednesday afternoon",
+      },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 200);
+    assert.deepStrictEqual(result.body, {
+      draft:
+        "Hi Ben,\n\nThanks for reaching out. Wednesday afternoon works.\n\nThank you, Canadian Fitness Repair",
+      provider: "gemini",
+    });
+    assert.strictEqual(aiRequests.length, 1);
+
+    // SMS channel strips markdown asterisks and cleans line breaks.
+    aiRequestHandler = () =>
+      geminiTextResponse(
+        "```text\n**Hi Ben,**\n\n\n\nWe can help with that. *Please reply.*\n\nThank you, Canadian Fitness Repair\n```"
+      );
+    result = await postJson(
+      "/api/ai/draft-reply",
+      {
+        channel: "sms",
+        preset: "payment_reminder",
+        customerName: "Ben",
+        customerMessage: "When is payment due?",
+      },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 200);
+    assert.strictEqual(result.body.provider, "gemini");
+    assert.strictEqual(
+      result.body.draft,
+      "Hi Ben,\n\nWe can help with that. Please reply.\n\nThank you, Canadian Fitness Repair"
+    );
+    assert.strictEqual(result.body.draft.includes("*"), false);
+    assert.strictEqual(result.body.draft.includes("\n\n\n"), false);
+
+    // Every preset is accepted and receives its targeted guidance.
+    const presetGuidance = {
+      reply: "Respond helpfully to the customer's latest message",
+      offer_dates: "Offer the alternative date(s) and arrival window(s)",
+      confirm:
+        "Confirm the appointment using only the offered or confirmed date",
+      reschedule: "Acknowledge the reschedule request",
+      followup: "Write a polite follow-up",
+      payment_reminder: "payment is due on completion on site",
+    };
+
+    for (const [preset, phrase] of Object.entries(presetGuidance)) {
+      aiRequests = [];
+      aiRequestHandler = () => geminiTextResponse("Draft body");
+      result = await postJson(
+        "/api/ai/draft-reply",
+        {
+          channel: "email",
+          preset,
+          customerName: "Ben",
+          offeredDate: "Dec 23, 2026",
+          offeredTimeWindow: "2:00 PM - 4:00 PM",
+          customerMessage: "Question",
+        },
+        adminHeaders
+      );
+      assert.strictEqual(result.status, 200, `preset ${preset} accepted`);
+      assert.strictEqual(result.body.provider, "gemini");
+      const requestBody = JSON.parse(aiRequests[0].init.body);
+      const systemText = requestBody.systemInstruction.parts[0].text;
+      const userText = requestBody.contents[0].parts[0].text;
+      assert.ok(systemText.includes(phrase), `system guidance for ${preset}`);
+      assert.ok(userText.includes(`PRESET: ${preset}`));
+      assert.ok(
+        userText.toLowerCase().includes(phrase.toLowerCase()),
+        `user guidance for ${preset}`
+      );
+    }
+
+    // Groq fallback when Gemini fails; provider logs stay free of keys/PII.
+    setAiEnv({
+      GEMINI_API_KEY: "test-gemini-key",
+      GROQ_API_KEY: "test-groq-key",
+      GROQ_MODEL: "test-groq-model",
+    });
+    aiRequests = [];
+    const capturedProviderLogs = [];
+    const originalConsoleLog = console.log;
+    const originalConsoleWarn = console.warn;
+    console.log = (...args) =>
+      capturedProviderLogs.push(args.map(String).join(" "));
+    console.warn = (...args) =>
+      capturedProviderLogs.push(args.map(String).join(" "));
+    try {
+      aiRequestHandler = (url, init) => {
+        if (url.startsWith("https://generativelanguage.googleapis.com")) {
+          return jsonResponse(
+            { error: { message: "PRIVATE_GEMINI_ERROR_BODY" } },
+            500
+          );
+        }
+        assert.strictEqual(
+          url,
+          "https://api.groq.com/openai/v1/chat/completions"
+        );
+        assert.strictEqual(init.headers.Authorization, "Bearer test-groq-key");
+        const body = JSON.parse(init.body);
+        assert.strictEqual(body.model, "test-groq-model");
+        assert.ok(
+          body.messages[0].content.includes(
+            "Thank you, Canadian Fitness Repair"
+          )
+        );
+        assert.ok(
+          body.messages[1].content.includes("Need help with my treadmill")
+        );
+        return groqTextResponse(
+          "Groq fallback draft\n\nThank you, Canadian Fitness Repair"
+        );
+      };
+      result = await postJson(
+        "/api/ai/draft-reply",
+        {
+          customerName: "Private Customer",
+          customerMessage: "Need help with my treadmill",
+        },
+        adminHeaders
+      );
+    } finally {
+      console.log = originalConsoleLog;
+      console.warn = originalConsoleWarn;
+    }
+    assert.strictEqual(result.status, 200);
+    assert.deepStrictEqual(result.body, {
+      draft: "Groq fallback draft\n\nThank you, Canadian Fitness Repair",
+      provider: "groq",
+    });
+    assert.strictEqual(
+      aiRequests.length,
+      2,
+      "Gemini tried before Groq fallback"
+    );
+    const providerLogs = capturedProviderLogs.join("\n");
+    for (const secret of [
+      "test-gemini-key",
+      "test-groq-key",
+      "PRIVATE_GEMINI_ERROR_BODY",
+      "Private Customer",
+      "Need help with my treadmill",
+    ]) {
+      assert.strictEqual(
+        providerLogs.includes(secret),
+        false,
+        `AI provider log leaked: ${secret}`
+      );
+    }
+
+    // AI_PROVIDER=groq makes Groq primary.
+    setAiEnv({
+      AI_PROVIDER: "groq",
+      GEMINI_API_KEY: "test-gemini-key",
+      GROQ_API_KEY: "test-groq-key",
+    });
+    aiRequests = [];
+    aiRequestHandler = () => groqTextResponse("Groq primary draft");
+    result = await postJson(
+      "/api/ai/draft-reply",
+      { customerMessage: "Hello" },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 200);
+    assert.strictEqual(result.body.provider, "groq");
+    assert.strictEqual(aiRequests.length, 1);
+    assert.strictEqual(
+      aiRequests[0].url,
+      "https://api.groq.com/openai/v1/chat/completions",
+      "AI_PROVIDER=groq uses Groq first"
+    );
+
+    // Total provider failure returns a generic error and logs no secrets/PII.
+    setAiEnv({
+      GEMINI_API_KEY: "test-gemini-key",
+      GROQ_API_KEY: "test-groq-key",
+    });
+    capturedProviderLogs.length = 0;
+    console.log = (...args) =>
+      capturedProviderLogs.push(args.map(String).join(" "));
+    console.warn = (...args) =>
+      capturedProviderLogs.push(args.map(String).join(" "));
+    try {
+      aiRequestHandler = () =>
+        jsonResponse({ error: { message: "PRIVATE_PROVIDER_BODY" } }, 503);
+      result = await postJson(
+        "/api/ai/draft-reply",
+        {
+          customerName: "Private Customer",
+          customerMessage: "Private customer message",
+          voiceInstruction: "Private voice instruction",
+        },
+        adminHeaders
+      );
+    } finally {
+      console.log = originalConsoleLog;
+      console.warn = originalConsoleWarn;
+    }
+    assert.strictEqual(result.status, 502);
+    assert.strictEqual(result.body.success, false);
+    assert.strictEqual(result.body.error.includes("PRIVATE"), false);
+    const failureLogs = capturedProviderLogs.join("\n");
+    for (const secret of [
+      "test-gemini-key",
+      "test-groq-key",
+      "PRIVATE_PROVIDER_BODY",
+      "Private Customer",
+      "Private customer message",
+      "Private voice instruction",
+    ]) {
+      assert.strictEqual(
+        failureLogs.includes(secret),
+        false,
+        `AI failure log leaked: ${secret}`
+      );
+    }
+
+    // Transcription validation and Gemini/Groq Whisper providers.
+    setAiEnv({ GEMINI_API_KEY: "test-gemini-key" });
+    result = await postJson(
+      "/api/ai/transcribe",
+      { mimeType: "audio/webm" },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 400, "transcribe requires audio");
+    result = await postJson(
+      "/api/ai/transcribe",
+      { audioBase64: "AAAA", mimeType: "application/pdf" },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 400, "transcribe rejects unsupported mime");
+    result = await postJson(
+      "/api/ai/transcribe",
+      { audioBase64: "not base64!!!", mimeType: "audio/webm" },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 400, "transcribe rejects invalid base64");
+    result = await postJson(
+      "/api/ai/transcribe",
+      { audioBase64: "AAAA", mimeType: "audio/webm", extra: true },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 400, "transcribe rejects unknown fields");
+
+    const audioBytes = Buffer.from("fake-audio-bytes");
+    const audioBase64 = audioBytes.toString("base64");
+    aiRequests = [];
+    aiRequestHandler = (url, init) => {
+      const body = JSON.parse(init.body);
+      const inlinePart = body.contents[0].parts.find((part) => part.inlineData);
+      assert.ok(inlinePart, "Gemini receives inline audio");
+      assert.strictEqual(inlinePart.inlineData.mimeType, "audio/webm");
+      assert.strictEqual(inlinePart.inlineData.data, audioBase64);
+      assert.strictEqual(init.headers["x-goog-api-key"], "test-gemini-key");
+      return geminiTextResponse("Please call me tomorrow at ten.");
+    };
+    result = await postJson(
+      "/api/ai/transcribe",
+      {
+        audioBase64: `data:audio/webm;base64,${audioBase64}`,
+        mimeType: "audio/webm;codecs=opus",
+      },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 200);
+    assert.deepStrictEqual(result.body, {
+      transcript: "Please call me tomorrow at ten.",
+      provider: "gemini",
+    });
+
+    setAiEnv({
+      GEMINI_API_KEY: "test-gemini-key",
+      GROQ_API_KEY: "test-groq-key",
+    });
+    aiRequests = [];
+    aiRequestHandler = async (url, init) => {
+      if (url.startsWith("https://generativelanguage.googleapis.com")) {
+        return jsonResponse({ error: {} }, 500);
+      }
+      assert.strictEqual(
+        url,
+        "https://api.groq.com/openai/v1/audio/transcriptions"
+      );
+      assert.strictEqual(init.headers.Authorization, "Bearer test-groq-key");
+      assert.ok(
+        init.body instanceof FormData,
+        "Groq receives multipart FormData"
+      );
+      assert.strictEqual(init.body.get("model"), "whisper-large-v3-turbo");
+      const file = init.body.get("file");
+      assert.strictEqual(file.name, "clip.webm");
+      assert.strictEqual(await file.text(), "fake-audio-bytes");
+      return jsonResponse({ text: "Groq transcript" });
+    };
+    result = await postJson(
+      "/api/ai/transcribe",
+      { audioBase64, mimeType: "audio/webm" },
+      adminHeaders
+    );
+    assert.strictEqual(result.status, 200);
+    assert.deepStrictEqual(result.body, {
+      transcript: "Groq transcript",
+      provider: "groq",
+    });
+
+    setAiEnv({});
+    result = await postJson(
+      "/api/ai/transcribe",
+      { audioBase64, mimeType: "audio/webm" },
+      adminHeaders
+    );
+    assert.strictEqual(
+      result.status,
+      503,
+      "transcribe reports unconfigured provider"
+    );
+
+    aiRequestHandler = null;
+    aiRequests = [];
+    setAiEnv({});
+
+    // The AI limiter is tighter than the global API limiter. Run last so the
+    // exhausted bucket does not affect earlier AI assertions.
+    let rateLimited = null;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const response = await postJson("/api/ai/draft-reply", {});
+      if (response.status === 429) {
+        rateLimited = response;
+        break;
+      }
+      assert.strictEqual(response.status, 401);
+    }
+    assert.ok(rateLimited, "AI endpoints enforce a stricter rate limit");
+    assert.strictEqual(rateLimited.body.success, false);
+    assert.match(rateLimited.body.error, /Too many AI requests/);
+    assert.ok(Number(rateLimited.headers.get("retry-after")) > 0);
+
     // 1. Webhook with no existing appointment creates one.
     fakeDb.reset();
-    let result = await postWebhook(BEN_MESSAGE);
+    result = await postWebhook(BEN_MESSAGE);
     assert.strictEqual(result.status, 200);
     assert.strictEqual(result.body.created, true);
     let rows = fakeDb.all("appointments");
@@ -524,6 +1219,40 @@ async function runBackendTests() {
     );
     assert.strictEqual(rows[0].houseAddress, "F1 20 Palace St, Kitchener, N2E 0J3");
     assert.strictEqual(rows[0].issue, "Feel friction, worried belt is wearing");
+
+    // 1b. Webhook logs never include raw email bodies or customer PII.
+    fakeDb.reset();
+    const capturedLogs = [];
+    const originalConsole = {
+      log: console.log,
+      warn: console.warn,
+      error: console.error,
+    };
+    console.log = (...args) => capturedLogs.push(args.map(String).join(" "));
+    console.warn = (...args) => capturedLogs.push(args.map(String).join(" "));
+    console.error = (...args) => capturedLogs.push(args.map(String).join(" "));
+    try {
+      result = await postWebhook(BEN_MESSAGE);
+      assert.strictEqual(result.status, 200);
+    } finally {
+      console.log = originalConsole.log;
+      console.warn = originalConsole.warn;
+      console.error = originalConsole.error;
+    }
+    const joinedLogs = capturedLogs.join("\n");
+    for (const secret of [
+      "Ben Gaudet",
+      "B_Gaudet16@hotmail.com",
+      "(519) 274-1711",
+      "Feel friction",
+      "New Quote Request:",
+    ]) {
+      assert.strictEqual(
+        joinedLogs.includes(secret),
+        false,
+        `webhook log leaked PII: ${secret}`
+      );
+    }
 
     // 2. Duplicate webhook delivery does not create another record.
     result = await postWebhook(BEN_MESSAGE);
@@ -628,6 +1357,7 @@ async function runBackendTests() {
     assert.strictEqual(result.status, 200);
     assert.strictEqual(fakeDb.all("appointments").length, 0);
   } finally {
+    global.fetch = originalFetch;
     await new Promise((resolve) => httpServer.close(resolve));
   }
 }

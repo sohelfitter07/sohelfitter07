@@ -66,49 +66,53 @@ Firebase / Google Cloud Console (and then redeployed):
 2. **Generate a Web Push (VAPID) key pair** under Cloud Messaging and set
    `NEXT_PUBLIC_FIREBASE_VAPID_KEY` in Vercel Production + `.env.local`.
 3. **Deploy the backend to Render** (or push the root repo so Render
-   auto-deploys) and set its environment variables.
+   auto-deploys) and set its environment variables — see
+   `SECURITY-AND-AI-REPLY-SETUP.md` for the current table (`GMAIL_WEBHOOK_TOKEN`,
+   `CFR_FORM_KEY`, AI keys, and removing the obsolete `API_KEY` /
+   `EMAIL_API_KEY`).
 4. **Rotate the exposed Firebase service-account key** in Google Cloud IAM and
    update Render. The old Vercel deployments that served the leaked file have
    already been deleted and the current deployment returns 404 (see
    “Security: exposed service account key” below).
+5. **Set `GMAIL_WEBHOOK_TOKEN` and `GEMINI_API_KEY`** in Render
+   (`SECURITY-AND-AI-REPLY-SETUP.md` sections 1, 4, 5). The Gmail webhook now
+   fails closed and requires the `X-Webhook-Token` header; AI routes return 503
+   until a Gemini (or optional Groq) key is configured.
 
 ---
 
-### Current status (last checked 2026-12-18)
+### Current status (last checked 2026-12-22)
 
-- PWA production deployment `dpl_4KumkeJ7UqJryY8jTWmCKPNANv1C` is live at
-  `https://admin-dashboard-chi-beryl-35.vercel.app` (home/dashboard/sw return
-  200; `/serviceAccountKey.json` returns 404; the built client has
-  `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET` baked in as
-  `cfr-tracker.firebasestorage.app`, `NEXT_PUBLIC_GEOAPIFY_API_KEY`, and
-  `NEXT_PUBLIC_FIREBASE_VAPID_KEY` inlined into the dashboard/shared chunks).
-- Address autocomplete now uses Geoapify (`NEXT_PUBLIC_GEOAPIFY_API_KEY`,
-  already set in Vercel Production and `.env.local`); Google Places API (New)
-  is no longer used. Appointment and invoice address fields share the same
-  component.
-- `NEXT_PUBLIC_FIREBASE_VAPID_KEY` is now set in Vercel Production (87-char
-  public key) and `admin-dashboard/.env.local`, and the current PWA
-  deployment + desktop installer were rebuilt with it embedded. Cloud
-  Messaging API (V1) must still be enabled in Google Cloud / Firebase Console
-  for `getToken` to succeed, and `NEXT_PUBLIC_FIREBASE_VAPID_KEY` is not yet
-  in Preview/Development Vercel environments.
+- PWA production is deployed from `admin-dashboard` commit `5c2bfe4`
+  (`https://admin-dashboard-chi-beryl-35.vercel.app`; `/serviceAccountKey.json`
+  returns 404). The build keeps `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET` as
+  `cfr-tracker.firebasestorage.app`, with the Geoapify and VAPID public keys
+  inlined into the client bundles. No AI provider keys or shared admin API key
+  are present in the exported client.
+- Address autocomplete uses Geoapify (`NEXT_PUBLIC_GEOAPIFY_API_KEY`, set in
+  Vercel Production and `.env.local`); Google Places API (New) is no longer
+  used. Appointment and invoice address fields share the same component.
+- `NEXT_PUBLIC_FIREBASE_VAPID_KEY` is set in Vercel Production and
+  `admin-dashboard/.env.local`, and the current PWA deployment + desktop
+  installer were rebuilt with it embedded. Cloud Messaging API (V1) must still
+  be enabled in Google Cloud / Firebase Console for `getToken` to succeed.
 - Firebase Storage default bucket is not created yet;
   `firebasestorage.googleapis.com` is disabled, and the local service account
   only has read/update permissions (`firebase.projects.get/update`,
   `storage.buckets.*`, `resourcemanager.projects.get`) — it does **not** have
   `serviceusage.services.enable`, `resourcemanager.projects.setIamPolicy`, or
   `iam.serviceAccountKeys.*`.
-- Render backend now runs the push notification code: `POST /api/test-push`
-  returns `success: true` with `devices: 0` at last check (no devices
-  registered yet). Root commits are pushed to `origin/main`;
-  `admin-dashboard` commit `7366724` is the deployed frontend.
-- The rebuilt Windows installer (3,664,507 bytes, SHA-256
-  `8b08b138dffd3e1294ae9bc55b1ace1d6625935cb6b4b08db5c193a4b25de3a0`) is on
-  the Windows Desktop, rebuilt with the current VAPID key from `.env.local`
-  (matches Vercel Production).
-  Its embedded frontend includes the Geoapify endpoint and the inlined VAPID key
-  (verified in the Rust build artifact and the brotli-compressed asset stream
-  inside `app.exe`).
+- Render backend runs the 2026-12-22 security + AI code from the latest root
+  `origin/main` commit. Shared `X-API-KEY` admin auth, `/api/send-sms`, and
+  `/api/log` are removed; `/api/gmail-webhook` requires `X-Webhook-Token`;
+  `/api/ai/draft-reply` and `/api/ai/transcribe` require Firebase admin ID
+  tokens. Render env changes are listed in `SECURITY-AND-AI-REPLY-SETUP.md`.
+- The rebuilt Windows installer (3,777,726 bytes, SHA-256
+  `d9ac26b8206e5e56b0d0238ce17b682743afa1854b5e1296c86f688ecaed7e6a`) is on
+  the Windows Desktop. It uses Firebase ID tokens (no hardcoded shared key),
+  has a restrictive CSP with no release devtools, and embeds the current
+  frontend build. The previous installer on the Desktop contained the old
+  shared API key and must not be redistributed.
 
 ---
 
@@ -312,16 +316,22 @@ Deploy: `cd admin-dashboard && npm run build && npx vercel --prod --yes`
 Service: `cfr-backend-1` → `https://cfr-backend-1.onrender.com` (root repo
 `sohelfitter07/sohelfitter07`, `backend/server.js`).
 
-Environment variables (Render → service → Environment):
+Environment variables (Render → service → Environment) — see
+`SECURITY-AND-AI-REPLY-SETUP.md` for the full table and rotation order:
 
 | Variable | Value / purpose |
 | --- | --- |
 | `ADMIN_APP_URL` | `https://admin-dashboard-chi-beryl-35.vercel.app` (used for push deep links + icons) |
 | `DISABLE_ADMIN_PUSH` | Leave unset or `false`. Set `true` only to mute pushes in an emergency. |
-| `API_KEY` (or `EMAIL_API_KEY`) | Existing desktop API key, kept as `X-API-KEY` |
 | `CFR_FORM_KEY` | Existing website form key, sent as `X-Form-Key` |
+| `GMAIL_WEBHOOK_TOKEN` | New secret sent by callers in the `X-Webhook-Token` header; `/api/gmail-webhook` fails closed (401) and rejects query-string tokens when unset/wrong |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | New service-account JSON after rotation (or `FIREBASE_PROJECT_ID` + `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY`) |
-| Gmail OAuth variables | Existing values used by `backend/services/gmailService.js` |
+| Gmail OAuth variables | Existing `EMAIL_USER`, `GMAIL_SENDER_NAME`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` used by `backend/services/gmailService.js` |
+| `GEMINI_API_KEY` | Free Google AI Studio key (server-only); required for AI drafting/transcription unless `GROQ_API_KEY` is set |
+| `AI_PROVIDER`, `GEMINI_MODEL`, `GROQ_API_KEY`, `GROQ_MODEL`, `GROQ_TRANSCRIBE_MODEL` | Optional AI tuning / fallback (see `SECURITY-AND-AI-REPLY-SETUP.md`) |
+
+Remove the obsolete `API_KEY` / `EMAIL_API_KEY` variables after the new backend,
+PWA, and desktop installer are live.
 
 Deploy the root repo to Render (auto-deploy on push to `main`, or Render
 dashboard → Manual Deploy → Deploy latest commit). Verify:
@@ -330,16 +340,16 @@ dashboard → Manual Deploy → Deploy latest commit). Verify:
 curl -s https://cfr-backend-1.onrender.com/api/health
 ```
 
-and `POST /api/test-push` must no longer return 404. `POST /api/test-push`
-accepts either:
-
-- `Authorization: Bearer <admin Firebase ID token>` (signed-in admin PWA), or
-- `X-API-KEY: <API_KEY>` (desktop), with no browser `Origin` header.
+`POST /api/test-push` accepts **only** a Firebase admin ID token
+(`Authorization: Bearer <token>`); the shared `X-API-KEY` fallback was removed.
+From a signed-in admin session in the app's browser devtools you can copy the
+fresh ID token (`await firebase.auth().currentUser.getIdToken()` in the app
+context) or simply use the app's test action:
 
 ```bash
 curl -s -X POST https://cfr-backend-1.onrender.com/api/test-push \
   -H "Content-Type: application/json" \
-  -H "X-API-KEY: $API_KEY" \
+  -H "Authorization: Bearer $ADMIN_ID_TOKEN" \
   -d '{"title":"Test notification","body":"Push is working.","appointmentId":""}'
 ```
 
@@ -440,3 +450,7 @@ Status and remaining steps:
       name, equipment, and issue.
 - [ ] Reply from a matched customer email: push arrives titled “Customer
       replied to quote”; tapping opens the appointment.
+- [ ] AI drafting and voice tests: run the checklist in
+      `SECURITY-AND-AI-REPLY-SETUP.md` section 7 (all presets, SMS drafts,
+      browser + desktop voice, review-before-send, manual templates, partial
+      payments, invoice numbering, legacy key rejection).
