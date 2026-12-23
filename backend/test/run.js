@@ -1759,6 +1759,139 @@ async function runBackendTests() {
       "transcribe reports unconfigured provider"
     );
 
+    // AI profile, style examples, and live appointment context.
+    fakeDb.reset();
+    setAiEnv({ GEMINI_API_KEY: "test-gemini-key" });
+    fakeDb.seed("settings", "aiProfile", {
+      toneInstructions: "TEST_TONE warm and direct",
+      signOff: "Cheers, CFR Test Team",
+      standardFees: "TEST_FEE $175 flat",
+      partsPolicy: "TEST_PARTS quoted separately",
+      warrantyPolicy: "TEST_WARRANTY 30 days belts",
+      paymentTerms: "TEST_PAYMENT cash or e-Transfer",
+      etransferEmail: "pay@example.test",
+      faqPhrases: "TEST_FAQ we serve Hamilton",
+    });
+    fakeDb.seed("appointments", "apt-style", {
+      customer: "Private Person",
+      phone: "(905) 555-0199",
+      email: "private@example.test",
+      equipment: "Treadmill",
+      issue: "Belt worn",
+      houseAddress: "42 Secret Lane, Hamilton, ON L8P 1A1",
+      status: "Scheduled Confirmed",
+      date: "2026-12-10T15:00:00.000Z",
+      basePrice: 160,
+      price: 180.8,
+      amountPaid: 100,
+      paymentStatus: "Partially Paid",
+      paidAt: "2026-12-10T18:00:00.000Z",
+      invoice: {
+        total: 180.8,
+        issuedAt: "2026-12-10T19:00:00.000Z",
+        parts: [{ description: "Drive belt", quantity: 1, unitPrice: 40, amount: 40 }],
+      },
+      communications: [
+        {
+          id: "style-1",
+          type: "email",
+          direction: "outbound",
+          dateSent: "2026-12-11T15:00:00.000Z",
+          subject: "Re: Treadmill",
+          aiPreset: "reply",
+          outcome: "confirmed",
+          styleExample: true,
+          body:
+            "Hi Private Person,\n\nWe can help with your treadmill. Call (905) 555-0199 or email private@example.test at 42 Secret Lane, Hamilton.\n\nOn Tue, Dec 10, 2026 CFR wrote:\n> quoted secret chain\n\n--\nPrivate Person",
+        },
+      ],
+    });
+    fakeDb.seed("appointments", "apt-prev", {
+      customer: "Private Person",
+      phone: "(905) 555-0199",
+      email: "private@example.test",
+      equipment: "Elliptical",
+      status: "Completed",
+      date: "2026-08-01T15:00:00.000Z",
+    });
+    aiRequests = [];
+    const capturedContextLogs = [];
+    console.log = (...args) => capturedContextLogs.push(args.map(String).join(" "));
+    console.warn = (...args) => capturedContextLogs.push(args.map(String).join(" "));
+    try {
+      aiRequestHandler = (url, init) => {
+        const body = JSON.parse(init.body);
+        return geminiTextResponse(
+          "Hi [Customer],\n\nThanks for reaching out.\n\nCheers, CFR Test Team"
+        );
+      };
+      result = await postJson(
+        "/api/ai/draft-reply",
+        {
+          appointmentId: "apt-style",
+          channel: "email",
+          preset: "reply",
+          customerMessage: "Can you help?",
+        },
+        adminHeaders
+      );
+    } finally {
+      console.log = originalConsoleLog;
+      console.warn = originalConsoleWarn;
+    }
+    assert.strictEqual(result.status, 200, "AI draft with profile succeeds");
+    const contextBody = JSON.parse(aiRequests[0].init.body);
+    const contextSystem = contextBody.systemInstruction.parts[0].text;
+    const contextUser = contextBody.contents[0].parts[0].text;
+    for (const phrase of [
+      "TEST_TONE warm and direct",
+      "Cheers, CFR Test Team",
+      "TEST_FEE $175 flat",
+      "TEST_PAYMENT cash or e-Transfer",
+      "pay@example.test",
+      "TEST_FAQ we serve Hamilton",
+    ]) {
+      assert.ok(contextSystem.includes(phrase), `profile rule in system prompt: ${phrase}`);
+    }
+    assert.ok(contextUser.includes("STYLE EXAMPLES FROM PAST CFR REPLIES"));
+    assert.ok(contextUser.includes("[Customer]"));
+    assert.ok(contextUser.includes("[Phone]"));
+    assert.ok(contextUser.includes("[Email]"));
+    assert.ok(contextUser.includes("[Address]"));
+    assert.ok(contextUser.includes("Repeat client"));
+    assert.ok(contextUser.includes("Previous jobs"));
+    assert.ok(contextUser.includes("Warranty eligibility"));
+    assert.ok(contextUser.includes("Payment status: Partially Paid"));
+    const styleSection = contextUser.slice(
+      contextUser.indexOf("STYLE EXAMPLES FROM PAST CFR REPLIES")
+    );
+    for (const secret of [
+      "Private Person",
+      "(905) 555-0199",
+      "private@example.test",
+      "42 Secret Lane",
+      "quoted secret chain",
+    ]) {
+      assert.strictEqual(
+        styleSection.includes(secret),
+        false,
+        `PII removed from style examples: ${secret}`
+      );
+    }
+    for (const secret of [
+      "Private Person",
+      "(905) 555-0199",
+      "private@example.test",
+      "42 Secret Lane",
+      "quoted secret chain",
+    ]) {
+      assert.strictEqual(
+        capturedContextLogs.join("\n").includes(secret),
+        false,
+        `PII not logged: ${secret}`
+      );
+    }
+    fakeDb.reset();
     aiRequestHandler = null;
     aiRequests = [];
     setAiEnv({});
