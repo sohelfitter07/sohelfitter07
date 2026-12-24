@@ -1329,6 +1329,89 @@ function isSameLead(data, lead) {
   return emailMatches || phoneMatches;
 }
 
+function leadKind(value) {
+  const key = String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, " ");
+
+  if (key === "contact" || key === "contact request" || key === "new lead") {
+    return "contact";
+  }
+
+  if (
+    key === "quote" ||
+    key === "quote request" ||
+    key === "quote requested"
+  ) {
+    return "quote";
+  }
+
+  return "";
+}
+
+function storedLeadKind(data) {
+  const explicit =
+    leadKind(data?.formType) || leadKind(data?.leadType);
+
+  if (explicit) {
+    return explicit;
+  }
+
+  const status = String(data?.status || "").trim().toLowerCase();
+
+  if (status === "new lead") {
+    return "contact";
+  }
+
+  if (
+    status === "quote requested" ||
+    status === "awaiting initial appointment confirmation" ||
+    status === "awaiting confirmation (quote sent)" ||
+    status === "awaiting confirmation"
+  ) {
+    return "quote";
+  }
+
+  return "";
+}
+
+function issueKey(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .slice(0, 300);
+}
+
+/**
+ * Stricter duplicate check for the website form: same person plus the same
+ * request kind (Contact vs Quote) and normalized issue text. A Contact request
+ * followed by a Quote request within the dedupe window is a new lead, while a
+ * genuine retry of the same submission still matches.
+ */
+function isSameSubmission(data, lead) {
+  if (!isSameLead(data, lead)) {
+    return false;
+  }
+
+  const targetKind = leadKind(lead.formType ?? lead.leadType);
+  const existingKind = storedLeadKind(data);
+
+  if (targetKind && existingKind && targetKind !== existingKind) {
+    return false;
+  }
+
+  const targetIssue = issueKey(lead.issue);
+  const existingIssue = issueKey(data?.issue);
+
+  if (targetIssue && existingIssue && targetIssue !== existingIssue) {
+    return false;
+  }
+
+  return true;
+}
+
 async function findExistingLead(lead, cache) {
   const appointments = getFirestore().collection("appointments");
   const email = normalizeEmail(lead.email);
@@ -1495,7 +1578,7 @@ async function findRecentDuplicateLead(
   const cutoff = Date.now() - windowMs;
 
   for (const [id, data] of candidates) {
-    if (isSameLead(data, lead) && appointmentTimestamp(data) >= cutoff) {
+    if (isSameSubmission(data, lead) && appointmentTimestamp(data) >= cutoff) {
       return { id, data };
     }
   }
@@ -1572,9 +1655,13 @@ async function createAppointmentFromEmail({
     price: 0,
     taxRate: HST_RATE,
     issue: lead.issue,
+    formType: lead.type === "contact" ? "contact" : "quote",
+    leadType: lead.type === "contact" ? "contact" : "quote",
     status: lead.status,
     repair_notes: "",
     createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    lastActivityAt: admin.firestore.FieldValue.serverTimestamp(),
     createdBy,
     confirmationSent: false,
     confirmationSentAt: null,
@@ -1784,13 +1871,20 @@ function nextConfirmationStatus(currentStatus, intent) {
   );
 }
 
+const REPLY_REVIEW_REASON = "Customer replied — likely confirmation";
+
+/**
+ * Records a webhook email on the appointment. Inbound replies never change
+ * the status automatically: a likely confirmation is flagged for the admin's
+ * one-tap confirmation (needsReview / suggestedStatus) and left in place.
+ */
 async function storeEmailCommunication(ref, entry, analysisBody = entry.body) {
   const db = getFirestore();
   const isInbound = entry.direction === "inbound";
   const replyText = analysisBody || entry.body || "";
   let duplicate = false;
-  let oldStatus = "";
-  let newStatus = "";
+  let suggestedStatus = "";
+  let needsReview = false;
 
   await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(ref);
@@ -1803,22 +1897,29 @@ async function storeEmailCommunication(ref, entry, analysisBody = entry.body) {
       ? data.communications
       : [];
 
-    // Pub/Sub can deliver the same notification more than once.
-    if (
-      entry.messageId &&
-      communications.some((item) => item?.messageId === entry.messageId)
-    ) {
+    // Pub/Sub can deliver the same notification more than once, and RFC
+    // Message-ID catches the same mail arriving under another Gmail id.
+    const duplicateByMessageId =
+      Boolean(entry.messageId) &&
+      communications.some((item) => item?.messageId === entry.messageId);
+    const duplicateByRfcId =
+      Boolean(entry.rfcMessageId) &&
+      (data.lastInboundMessageId === entry.rfcMessageId ||
+        communications.some((item) => item?.rfcMessageId === entry.rfcMessageId));
+
+    if (duplicateByMessageId || duplicateByRfcId) {
       duplicate = true;
       return;
     }
 
-    oldStatus = data.status || "";
-    let replyIntent = null;
+    const update = {
+      communications: admin.firestore.FieldValue.arrayUnion(entry),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      lastActivityAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
 
-    // Only a customer's reply may auto-confirm an appointment; our own
-    // outgoing messages must never change the status.
     if (isInbound) {
-      replyIntent = detectReplyIntent(replyText);
+      const replyIntent = detectReplyIntent(replyText);
 
       console.log("[EMAIL] Reply intent:", {
         appointmentId: ref.id,
@@ -1826,25 +1927,22 @@ async function storeEmailCommunication(ref, entry, analysisBody = entry.body) {
         matched: replyIntent.matched,
       });
 
-      newStatus = nextConfirmationStatus(data.status, replyIntent.intent);
-    }
+      suggestedStatus = nextConfirmationStatus(
+        data.status,
+        replyIntent.intent
+      );
+      needsReview = Boolean(suggestedStatus);
 
-    const update = {
-      communications: admin.firestore.FieldValue.arrayUnion(entry),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    };
-
-    if (isInbound) {
       update.lastInboundEmailAt = admin.firestore.FieldValue.serverTimestamp();
-    }
-
-    if (replyIntent) {
       update.lastReplyIntent = replyIntent.intent;
       update.lastReplyIntentAt = admin.firestore.FieldValue.serverTimestamp();
-    }
+      update.needsReview = needsReview;
+      update.needsReviewReason = needsReview ? REPLY_REVIEW_REASON : null;
+      update.suggestedStatus = needsReview ? suggestedStatus : null;
 
-    if (newStatus) {
-      update.status = newStatus;
+      if (entry.rfcMessageId) {
+        update.lastInboundMessageId = entry.rfcMessageId;
+      }
     }
 
     if (entry.threadId) {
@@ -1859,18 +1957,22 @@ async function storeEmailCommunication(ref, entry, analysisBody = entry.body) {
       }
     }
 
-    if (isInbound && entry.rfcMessageId) {
-      update.lastInboundMessageId = entry.rfcMessageId;
-    }
-
     transaction.update(ref, update);
   });
 
-  if (newStatus) {
-    console.log('🔄 Status changed from', oldStatus, 'to', newStatus);
+  if (needsReview) {
+    console.log(
+      "[EMAIL] Reply looks like a confirmation; awaiting admin confirmation:",
+      { appointmentId: ref.id, suggestedStatus }
+    );
   }
 
-  return { duplicate, nextStatus: newStatus };
+  return {
+    duplicate,
+    suggestedStatus,
+    needsReview,
+    needsReviewReason: needsReview ? REPLY_REVIEW_REASON : null,
+  };
 }
 
 // Enable CORS for your domain
@@ -2386,6 +2488,9 @@ app.post(
         name,
         phone,
         email,
+        formType: isContact ? "contact" : "quote",
+        leadType: isContact ? "contact" : "quote",
+        issue,
       });
 
       if (recentDuplicate) {
@@ -2412,9 +2517,13 @@ app.post(
         price: 0,
         taxRate: HST_RATE,
         issue,
+        formType: isContact ? "contact" : "quote",
+        leadType: isContact ? "contact" : "quote",
         status: isContact ? "New Lead" : "Quote Requested",
         repair_notes: "",
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        lastActivityAt: admin.firestore.FieldValue.serverTimestamp(),
         createdBy: "website",
         confirmationSent: false,
         confirmationSentAt: null,
@@ -2492,6 +2601,224 @@ app.post("/api/test-push", requireEmailAccess, async (req, res) => {
   }
 });
 
+/** Processes one Gmail message from the Pub/Sub history batch. */
+async function processGmailWebhookMessage(message, notification) {
+  const parsed = parseInboundEmail(message);
+
+  // Website lead notifications (EmailJS) are sent from/to the business
+  // mailbox, with the customer only in Reply-To/body. Link them to the
+  // appointment created by the form, or create it here when the form's
+  // fire-and-forget save never landed.
+  if (LEAD_NOTIFICATION_SUBJECT.test(parsed.subject || "")) {
+    const enquiryLead = parseEmailLead({
+      subject: parsed.subject,
+      body: parsed.body,
+    });
+
+    if (
+      enquiryLead &&
+      enquiryLead.name &&
+      (enquiryLead.email || enquiryLead.phone)
+    ) {
+      const existingLead = await findLeadAppointment(enquiryLead, {
+        recentSnapshot: null,
+      });
+
+      if (existingLead) {
+        try {
+          await linkAppointmentThread(
+            getFirestore().collection("appointments").doc(existingLead.id),
+            existingLead.data || {},
+            {
+              threadId: parsed.threadId,
+              sourceMessageId: parsed.messageId || message?.id || "",
+              sourceMessageIdHeader: parsed.rfcMessageId || "",
+              sourceSubject: parsed.subject || "",
+            }
+          );
+          console.log(
+            `[GMAIL WEBHOOK] Linked lead notification ${parsed.messageId} (thread ${parsed.threadId}) to appointments/${existingLead.id}`
+          );
+        } catch (linkError) {
+          console.error(
+            `[GMAIL WEBHOOK] Lead notification ${parsed.messageId} matched appointments/${existingLead.id} but the thread link failed:`,
+            linkError?.code || linkError?.name || "error"
+          );
+        }
+
+        return { kind: "linked", appointmentId: existingLead.id };
+      }
+
+      const bySource = await findAppointmentBySourceEmail({
+        messageId: parsed.messageId || message?.id || "",
+        rfcMessageId: parsed.rfcMessageId || "",
+        threadId: parsed.threadId || "",
+      });
+
+      if (bySource) {
+        if (parsed.threadId) {
+          try {
+            await linkAppointmentThread(
+              getFirestore().collection("appointments").doc(bySource.id),
+              bySource.data || {},
+              {
+                threadId: parsed.threadId,
+                sourceMessageId: parsed.messageId || message?.id || "",
+                sourceMessageIdHeader: parsed.rfcMessageId || "",
+                sourceSubject: parsed.subject || "",
+              }
+            );
+          } catch (linkError) {
+            console.error(
+              `[GMAIL WEBHOOK] Duplicate lead notification ${parsed.messageId} matched appointments/${bySource.id} but the thread link failed:`,
+              linkError?.code || linkError?.name || "error"
+            );
+          }
+        }
+
+        console.log(
+          `[GMAIL WEBHOOK] Skipped duplicate lead notification ${parsed.messageId} (thread ${parsed.threadId}) - already appointments/${bySource.id}`
+        );
+        return { kind: "duplicate", appointmentId: bySource.id };
+      }
+
+      const createdRef = await createAppointmentFromEmail({
+        lead: enquiryLead,
+        parsed,
+        messageId: message?.id || "",
+        createdBy: "gmail-sync",
+        receivedAt: receivedAtFromMessage(message),
+      });
+
+      console.log(
+        `[GMAIL WEBHOOK] Created appointments/${createdRef.id} from lead notification ${parsed.messageId} (thread ${parsed.threadId})`
+      );
+
+      pushNewLead({
+        lead: enquiryLead,
+        appointmentId: createdRef.id,
+        label: "Gmail lead fallback",
+      });
+
+      return { kind: "created", appointmentId: createdRef.id };
+    }
+  }
+
+  const mailbox = normalizeEmail(
+    notification.emailAddress ||
+      process.env.GMAIL_SENDER ||
+      process.env.EMAIL_USER
+  );
+  const sender = normalizeEmail(parsed.fromAddress);
+  const direction =
+    sender && mailbox && sender === mailbox ? "outbound" : "inbound";
+
+  console.log("[GMAIL WEBHOOK] Parsed email:", {
+    messageId: parsed.messageId,
+    threadId: parsed.threadId,
+    direction,
+  });
+
+  if (!sender) {
+    console.log(
+      `[GMAIL WEBHOOK] Skipping message ${parsed.messageId} without a sender`
+    );
+    return { kind: "skipped" };
+  }
+
+  console.log(
+    `[GMAIL WEBHOOK] Processing message ${parsed.messageId} (thread ${parsed.threadId}, ${direction})`
+  );
+
+  // Inbound mail matches on the customer's From address. Our own outgoing
+  // copy has the business address as sender, so it must match on the To
+  // recipient (the customer) or on the Gmail thread it belongs to.
+  const matchAddress =
+    direction === "inbound" ? parsed.fromAddress : parsed.toAddress;
+  console.log(
+    `[GMAIL WEBHOOK] Matching appointment for ${direction} message ${parsed.messageId}`
+  );
+
+  const appointment = await findAppointmentForEmail({
+    fromAddress: matchAddress,
+    threadId: parsed.threadId,
+  });
+
+  if (!appointment) {
+    console.log(
+      `[GMAIL WEBHOOK] No matching appointment for message ${parsed.messageId} (thread ${parsed.threadId})`
+    );
+    return { kind: "unmatched" };
+  }
+
+  const currentStatus = appointment.data()?.status || "";
+  console.log(
+    "✅ Matched appointment:",
+    appointment.id,
+    "Current status:",
+    currentStatus
+  );
+
+  const entry = {
+    type: "email",
+    direction,
+    dateSent: new Date(),
+    subject: parsed.subject,
+    body: parsed.body,
+    messageId: parsed.messageId,
+    threadId: parsed.threadId,
+    ...(parsed.rfcMessageId ? { rfcMessageId: parsed.rfcMessageId } : {}),
+  };
+
+  const { duplicate, suggestedStatus, needsReview } =
+    await storeEmailCommunication(appointment.ref, entry, parsed.cleanBody);
+
+  if (duplicate) {
+    console.log(
+      `[GMAIL WEBHOOK] Message ${parsed.messageId} already recorded on appointments/${appointment.id}`
+    );
+    return { kind: "duplicate", appointmentId: appointment.id };
+  }
+
+  console.log(
+    `[GMAIL WEBHOOK] Recorded ${direction} email ${parsed.messageId} on appointments/${appointment.id}` +
+      (needsReview && suggestedStatus
+        ? ` (needs review, suggested status -> ${suggestedStatus})`
+        : "")
+  );
+
+  // Only a newly stored inbound customer reply alerts the admin. Our own
+  // outbound mail and duplicate Pub/Sub deliveries are ignored.
+  if (direction === "inbound") {
+    const appointmentData = appointment.data() || {};
+
+    void sendAdminPush({
+      title: "Customer replied to quote",
+      body: replyPushBody(
+        {
+          customer: appointmentData.customer,
+          equipment: appointmentData.equipment,
+        },
+        parsed.cleanBody || parsed.body
+      ),
+      appointmentId: appointment.id,
+      eventType: "customer-reply",
+    }).catch((pushError) => {
+      console.error(
+        "[PUSH] Customer reply push failed:",
+        pushError?.code || pushError?.name || "error"
+      );
+    });
+  }
+
+  return {
+    kind: "recorded",
+    appointmentId: appointment.id,
+    needsReview,
+    suggestedStatus,
+  };
+}
+
 // ✅ Gmail Pub/Sub push receiver for customer replies and our own outbound mail
 app.post("/api/gmail-webhook", async (req, res) => {
   const webhookAuth = await authenticateGmailWebhook(req);
@@ -2512,228 +2839,71 @@ app.post("/api/gmail-webhook", async (req, res) => {
   console.log("[GMAIL WEBHOOK] Notification received");
 
   try {
-    const message = await gmailService.fetchLatestMessageForHistory(
-      notification.historyId
-    );
+    let messages;
 
-    if (!message) {
+    if (typeof gmailService.fetchMessagesForHistory === "function") {
+      messages = await gmailService.fetchMessagesForHistory(
+        notification.historyId,
+        { maxMessages: 20 }
+      );
+    } else {
+      const latest = await gmailService.fetchLatestMessageForHistory(
+        notification.historyId
+      );
+      messages = latest ? [latest] : [];
+    }
+
+    const batch = (Array.isArray(messages) ? messages : []).filter(Boolean);
+
+    if (batch.length === 0) {
       console.log("[📨 GMAIL WEBHOOK] No new message found");
       return res.status(200).json({ success: true });
     }
 
-    const parsed = parseInboundEmail(message);
+    const results = [];
 
-    // Website lead notifications (EmailJS) are sent from/to the business
-    // mailbox, with the customer only in Reply-To/body. Link them to the
-    // appointment created by the form, or create it here when the form's
-    // fire-and-forget save never landed.
-    if (LEAD_NOTIFICATION_SUBJECT.test(parsed.subject || "")) {
-      const enquiryLead = parseEmailLead({
-        subject: parsed.subject,
-        body: parsed.body,
-      });
-
-      if (
-        enquiryLead &&
-        enquiryLead.name &&
-        (enquiryLead.email || enquiryLead.phone)
-      ) {
-        const existingLead = await findLeadAppointment(enquiryLead, {
-          recentSnapshot: null,
-        });
-
-        if (existingLead) {
-          try {
-            await linkAppointmentThread(
-              getFirestore().collection("appointments").doc(existingLead.id),
-              existingLead.data || {},
-              {
-                threadId: parsed.threadId,
-                sourceMessageId: parsed.messageId || message?.id || "",
-                sourceMessageIdHeader: parsed.rfcMessageId || "",
-                sourceSubject: parsed.subject || "",
-              }
-            );
-            console.log(
-              `[GMAIL WEBHOOK] Linked lead notification ${parsed.messageId} (thread ${parsed.threadId}) to appointments/${existingLead.id}`
-            );
-          } catch (linkError) {
-            console.error(
-              `[GMAIL WEBHOOK] Lead notification ${parsed.messageId} matched appointments/${existingLead.id} but the thread link failed:`,
-              linkError?.code || linkError?.name || "error"
-            );
-          }
-
-          return res.status(200).json({ success: true });
-        }
-
-        const bySource = await findAppointmentBySourceEmail({
-          messageId: parsed.messageId || message?.id || "",
-          rfcMessageId: parsed.rfcMessageId || "",
-          threadId: parsed.threadId || "",
-        });
-
-        if (bySource) {
-          if (parsed.threadId) {
-            try {
-              await linkAppointmentThread(
-                getFirestore().collection("appointments").doc(bySource.id),
-                bySource.data || {},
-                {
-                  threadId: parsed.threadId,
-                  sourceMessageId: parsed.messageId || message?.id || "",
-                  sourceMessageIdHeader: parsed.rfcMessageId || "",
-                  sourceSubject: parsed.subject || "",
-                }
-              );
-            } catch (linkError) {
-              console.error(
-                `[GMAIL WEBHOOK] Duplicate lead notification ${parsed.messageId} matched appointments/${bySource.id} but the thread link failed:`,
-                linkError?.code || linkError?.name || "error"
-              );
-            }
-          }
-
-          console.log(
-            `[GMAIL WEBHOOK] Skipped duplicate lead notification ${parsed.messageId} (thread ${parsed.threadId}) - already appointments/${bySource.id}`
-          );
-          return res.status(200).json({ success: true });
-        }
-
-        const createdRef = await createAppointmentFromEmail({
-          lead: enquiryLead,
-          parsed,
-          messageId: message?.id || "",
-          createdBy: "gmail-sync",
-          receivedAt: receivedAtFromMessage(message),
-        });
-
-        console.log(
-          `[GMAIL WEBHOOK] Created appointments/${createdRef.id} from lead notification ${parsed.messageId} (thread ${parsed.threadId})`
+    for (const message of batch) {
+      try {
+        results.push(await processGmailWebhookMessage(message, notification));
+      } catch (messageError) {
+        console.error(
+          "[GMAIL WEBHOOK] Failed to process one message in history batch:",
+          messageError?.code || messageError?.name || "error"
         );
+        results.push({ kind: "error" });
+      }
+    }
 
-        pushNewLead({
-          lead: enquiryLead,
-          appointmentId: createdRef.id,
-          label: "Gmail lead fallback",
-        });
+    if (results.length === 1) {
+      const [result] = results;
 
+      if (result.kind === "created") {
         return res.status(200).json({
           success: true,
-          appointmentId: createdRef.id,
+          appointmentId: result.appointmentId,
           created: true,
         });
       }
-    }
 
-    const mailbox = normalizeEmail(
-      notification.emailAddress ||
-        process.env.GMAIL_SENDER ||
-        process.env.EMAIL_USER
-    );
-    const sender = normalizeEmail(parsed.fromAddress);
-    const direction =
-      sender && mailbox && sender === mailbox ? "outbound" : "inbound";
-
-    console.log("[GMAIL WEBHOOK] Parsed email:", {
-      messageId: parsed.messageId,
-      threadId: parsed.threadId,
-      direction,
-    });
-
-    if (!sender) {
-      console.log(
-        `[GMAIL WEBHOOK] Skipping message ${parsed.messageId} without a sender`
-      );
       return res.status(200).json({ success: true });
     }
 
+    const createdIds = results
+      .filter((result) => result.kind === "created" && result.appointmentId)
+      .map((result) => result.appointmentId);
+    const failed = results.filter((result) => result.kind === "error").length;
+
     console.log(
-      `[GMAIL WEBHOOK] Processing message ${parsed.messageId} (thread ${parsed.threadId}, ${direction})`
+      `[GMAIL WEBHOOK] Batch processed ${results.length} message(s): ${createdIds.length} created, ${failed} failed`
     );
 
-    // Inbound mail matches on the customer's From address. Our own outgoing
-    // copy has the business address as sender, so it must match on the To
-    // recipient (the customer) or on the Gmail thread it belongs to.
-    const matchAddress =
-      direction === "inbound" ? parsed.fromAddress : parsed.toAddress;
-    console.log(
-      `[GMAIL WEBHOOK] Matching appointment for ${direction} message ${parsed.messageId}`
-    );
-
-    const appointment = await findAppointmentForEmail({
-      fromAddress: matchAddress,
-      threadId: parsed.threadId,
+    return res.status(200).json({
+      success: true,
+      processed: results.length - failed,
+      created: createdIds.length,
+      appointmentIds: createdIds,
+      ...(failed > 0 ? { failed } : {}),
     });
-
-    if (!appointment) {
-      console.log(
-        `[GMAIL WEBHOOK] No matching appointment for message ${parsed.messageId} (thread ${parsed.threadId})`
-      );
-      return res.status(200).json({ success: true });
-    }
-
-    const currentStatus = appointment.data()?.status || "";
-    console.log(
-      '✅ Matched appointment:',
-      appointment.id,
-      'Current status:',
-      currentStatus
-    );
-
-    const entry = {
-      type: "email",
-      direction,
-      dateSent: new Date(),
-      subject: parsed.subject,
-      body: parsed.body,
-      messageId: parsed.messageId,
-      threadId: parsed.threadId,
-      ...(parsed.rfcMessageId ? { rfcMessageId: parsed.rfcMessageId } : {}),
-    };
-
-    const { duplicate, nextStatus } = await storeEmailCommunication(
-      appointment.ref,
-      entry,
-      parsed.cleanBody
-    );
-
-    if (duplicate) {
-      console.log(
-        `[GMAIL WEBHOOK] Message ${parsed.messageId} already recorded on appointments/${appointment.id}`
-      );
-    } else {
-      console.log(
-        `[GMAIL WEBHOOK] Recorded ${direction} email ${parsed.messageId} on appointments/${appointment.id}` +
-          (nextStatus ? ` (status -> ${nextStatus})` : "")
-      );
-
-      // Only a newly stored inbound customer reply alerts the admin. Our own
-      // outbound mail and duplicate Pub/Sub deliveries are ignored.
-      if (direction === "inbound") {
-        const appointmentData = appointment.data() || {};
-
-        void sendAdminPush({
-          title: "Customer replied to quote",
-          body: replyPushBody(
-            {
-              customer: appointmentData.customer,
-              equipment: appointmentData.equipment,
-            },
-            parsed.cleanBody || parsed.body
-          ),
-          appointmentId: appointment.id,
-          eventType: "customer-reply",
-        }).catch((pushError) => {
-          console.error(
-            "[PUSH] Customer reply push failed:",
-            pushError?.code || pushError?.name || "error"
-          );
-        });
-      }
-    }
-
-    return res.status(200).json({ success: true });
   } catch (error) {
     console.error(
       "[GMAIL WEBHOOK] Failed to process notification:",

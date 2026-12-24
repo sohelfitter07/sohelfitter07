@@ -72,6 +72,7 @@ function createFakeFirestore() {
     async get() {
       let docs = [...collectionMap(this.name)].map(([id, data]) => ({
         id,
+        ref: new Query(this.name).doc(id),
         data: () => ({ ...data }),
       }));
 
@@ -145,6 +146,13 @@ function createFakeFirestore() {
   function firestore() {
     return {
       collection: (name) => new Query(name),
+      runTransaction: async (updateFunction) => {
+        const transaction = {
+          get: (ref) => ref.get(),
+          update: (ref, patch) => ref.update(patch),
+        };
+        return updateFunction(transaction);
+      },
       FieldValue: fieldValue,
     };
   }
@@ -2057,6 +2065,123 @@ async function runBackendTests() {
     result = await postQuote({ ...baseQuote, website: "bot-value" });
     assert.strictEqual(result.status, 200);
     assert.strictEqual(fakeDb.all("appointments").length, 0);
+
+    // 6b. A Contact request followed by a Quote request within an hour is not
+    // dropped as a duplicate; retrying the same Quote request still is.
+    fakeDb.reset();
+    const contactLead = {
+      name: "Repeat Person",
+      phone: "(519) 555-0123",
+      email: "repeat@example.com",
+      address: "1 Main St, Hamilton",
+      equipment: "Treadmill",
+      issue: "Belt slipping",
+      formType: "contact",
+    };
+    result = await postQuote(contactLead);
+    assert.strictEqual(result.status, 200);
+    assert.notStrictEqual(result.body.duplicate, true);
+    result = await postQuote({ ...contactLead, formType: "quote" });
+    assert.strictEqual(result.status, 200);
+    assert.notStrictEqual(
+      result.body.duplicate,
+      true,
+      "contact then quote within one hour creates a new lead"
+    );
+    assert.strictEqual(fakeDb.all("appointments").length, 2);
+    result = await postQuote({ ...contactLead, formType: "quote" });
+    assert.strictEqual(result.status, 200);
+    assert.strictEqual(
+      result.body.duplicate,
+      true,
+      "retry of the same quote submission is still deduped"
+    );
+    assert.strictEqual(fakeDb.all("appointments").length, 2);
+
+    // 6c. Inbound confirmation reply flags review but never auto-confirms.
+    fakeDb.reset();
+    fakeDb.seed("appointments", "reply-1", {
+      customer: "Ben Gaudet",
+      phone: "(519) 274-1711",
+      email: "B_Gaudet16@hotmail.com",
+      status: "Awaiting Initial Appointment Confirmation",
+      date: new Date("2026-12-20T22:00:00.000Z"),
+      communications: [],
+    });
+    const confirmMessage = gmailMessage({
+      id: "msg-confirm",
+      threadId: "thread-confirm",
+      internalDate: Date.now(),
+      from: "Ben Gaudet <B_Gaudet16@hotmail.com>",
+      to: "canadianfitnessrepair@gmail.com",
+      replyTo: "B_Gaudet16@hotmail.com",
+      subject: "Re: New Quote Request: Ben Gaudet - Inspection",
+      messageIdHeader: "<confirm@example.com>",
+      body: "Yes, confirmed. See you then.\n\nOn Tue, Dec 20, 2026 wrote:\n> original quote",
+    });
+    result = await postWebhook(confirmMessage);
+    assert.strictEqual(result.status, 200);
+    let flagged = fakeDb.all("appointments").find((row) => row.id === "reply-1");
+    assert.strictEqual(
+      flagged.status,
+      "Awaiting Initial Appointment Confirmation",
+      "inbound reply does not auto-confirm"
+    );
+    assert.strictEqual(flagged.needsReview, true);
+    assert.strictEqual(
+      flagged.suggestedStatus,
+      "Customer Confirmed (Pending Admin)"
+    );
+    assert.strictEqual(flagged.lastReplyIntent, "confirmed");
+    assert.strictEqual(flagged.communications.length, 1);
+
+    // 6d. The webhook processes every new message in one history batch.
+    fakeDb.reset();
+    fakeDb.seed("appointments", "batch-1", {
+      customer: "Batch Customer",
+      email: "batch@example.com",
+      status: "Quote Requested",
+      gmailThreadId: "thread-batch",
+      communications: [],
+    });
+    const batchOne = gmailMessage({
+      id: "batch-msg-1",
+      threadId: "thread-batch",
+      internalDate: Date.parse("2026-12-20T15:00:00Z"),
+      from: "Batch Customer <batch@example.com>",
+      to: "canadianfitnessrepair@gmail.com",
+      replyTo: "batch@example.com",
+      subject: "Re: Quote question",
+      messageIdHeader: "<batch-1@example.com>",
+      body: "First question about the quote.",
+    });
+    const batchTwo = gmailMessage({
+      id: "batch-msg-2",
+      threadId: "thread-batch",
+      internalDate: Date.parse("2026-12-20T15:05:00Z"),
+      from: "Batch Customer <batch@example.com>",
+      to: "canadianfitnessrepair@gmail.com",
+      replyTo: "batch@example.com",
+      subject: "Re: Quote question",
+      messageIdHeader: "<batch-2@example.com>",
+      body: "Second follow-up about the quote.",
+    });
+    gmailStub.fetchMessagesForHistory = async () => [batchOne, batchTwo];
+    try {
+      result = await postWebhook(null);
+    } finally {
+      delete gmailStub.fetchMessagesForHistory;
+    }
+    assert.strictEqual(result.status, 200);
+    assert.strictEqual(result.body.processed, 2);
+    const batchRow = fakeDb
+      .all("appointments")
+      .find((row) => row.id === "batch-1");
+    assert.strictEqual(batchRow.communications.length, 2);
+    assert.deepStrictEqual(
+      batchRow.communications.map((entry) => entry.messageId),
+      ["batch-msg-1", "batch-msg-2"]
+    );
 
     // 7. Normal reply-style message with no appointment is still ignored.
     fakeDb.reset();

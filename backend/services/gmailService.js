@@ -592,6 +592,86 @@ async function fetchLatestMessageForHistory(historyId) {
   return fetchNewestMessage((latest.messages || []).map((item) => item.id));
 }
 
+/**
+ * Returns every new message in a Pub/Sub history window (bounded and sorted
+ * oldest-first so replies are recorded in order). One unreadable message does
+ * not drop the rest of the batch.
+ */
+async function fetchMessagesForHistory(
+  historyId,
+  { maxMessages = 20 } = {}
+) {
+  const cap = Math.max(
+    1,
+    Math.min(Number.isFinite(Number(maxMessages)) ? Number(maxMessages) : 20, 50)
+  );
+  let ids = [];
+
+  if (historyId) {
+    let startId = String(historyId);
+
+    try {
+      const previous = (BigInt(historyId) - 1n).toString();
+      if (!previous.startsWith("-")) {
+        startId = previous;
+      }
+    } catch {
+      // Non-numeric history ids are passed through unchanged.
+    }
+
+    try {
+      ids = await listHistoryMessageIds(startId);
+    } catch (error) {
+      if (error.status !== 404) {
+        throw error;
+      }
+
+      console.warn(
+        `[GMAIL] History ${startId} is no longer available; falling back to the newest messages`
+      );
+    }
+  }
+
+  if (ids.length > cap) {
+    // listHistoryMessageIds walks oldest -> newest, so keep the newest slice.
+    ids = ids.slice(-cap);
+  }
+
+  if (ids.length === 0) {
+    const latest = await gmailGet("/messages", {
+      maxResults: Math.min(cap, 10),
+    });
+    ids = (latest.messages || [])
+      .map((item) => item.id)
+      .filter(Boolean)
+      .slice(0, cap);
+  }
+
+  const uniqueIds = [...new Set(ids)].slice(-cap);
+
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+
+  const messages = await Promise.all(
+    uniqueIds.map(async (id) => {
+      try {
+        return await gmailGet(`/messages/${id}`, { format: "full" });
+      } catch (error) {
+        console.warn(
+          `[GMAIL] Could not fetch message ${id} from history batch:`,
+          error?.status || error?.name || "error"
+        );
+        return null;
+      }
+    })
+  );
+
+  return messages
+    .filter(Boolean)
+    .sort((a, b) => Number(a.internalDate || 0) - Number(b.internalDate || 0));
+}
+
 async function searchMessageIds(query, { maxResults = 100 } = {}) {
   const ids = [];
   const seen = new Set();
@@ -638,6 +718,7 @@ module.exports = {
   buildRawMessage,
   getAccessToken,
   fetchLatestMessageForHistory,
+  fetchMessagesForHistory,
   searchMessageIds,
   fetchMessage,
   fetchMessageMetadata,
