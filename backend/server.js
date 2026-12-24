@@ -2057,6 +2057,7 @@ app.get("/api/health", (req, res) => {
       rawReplyBodies: true,
       gmailWebhookOidc: true,
       aiProviderRetries: true,
+      aiProfileDrafting: true,
     },
   });
 });
