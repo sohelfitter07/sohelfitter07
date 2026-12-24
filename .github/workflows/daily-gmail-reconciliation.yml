@@ -1,0 +1,59 @@
+name: Daily Gmail Reconciliation
+
+on:
+  schedule:
+    # 11:15 UTC (6:15 AM Toronto during EST) every day.
+    - cron: '15 11 * * *'
+  workflow_dispatch:
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call missed-email sync endpoint
+        env:
+          BACKEND_URL: ${{ vars.CFR_BACKEND_URL || 'https://cfr-backend-1.onrender.com' }}
+          SYNC_SECRET: ${{ secrets.SYNC_MISSED_EMAILS_SECRET }}
+        run: |
+          if [ -z "$SYNC_SECRET" ]; then
+            echo "::error::Missing GitHub secret SYNC_MISSED_EMAILS_SECRET"
+            exit 1
+          fi
+          status=$(curl -sS -m 120 -o sync-result.json -w "%{http_code}" \
+            -X POST "$BACKEND_URL/api/sync-missed-emails" \
+            -H "Content-Type: application/json" \
+            -H "x-sync-secret: $SYNC_SECRET" \
+            -d '{}')
+          echo "HTTP status: $status"
+          node -e '
+            const fs = require("fs");
+            const raw = fs.readFileSync("sync-result.json", "utf8");
+            let data = {};
+            try { data = JSON.parse(raw); } catch {}
+            console.log(`Scanned: ${data.scanned ?? "?"}`);
+            console.log(`Found: ${data.found ?? "?"}`);
+            console.log(`Created: ${data.created ?? "?"}`);
+            console.log(`Skipped: ${data.skipped ?? "?"}`);
+            console.log(`Failed: ${data.failed ?? "?"}`);
+            if (!data.success) {
+              console.error(data.error || raw || "Sync failed");
+              process.exit(1);
+            }
+            if ((data.failed ?? 0) > 0) {
+              console.error("Some notifications failed to process");
+              process.exit(1);
+            }
+          '
+          if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then
+            echo "::error::Sync endpoint returned HTTP $status"
+            exit 1
+          fi
+      - name: Write summary
+        if: always()
+        run: |
+          if [ -f sync-result.json ]; then
+            echo "### Daily Gmail reconciliation" >> "$GITHUB_STEP_SUMMARY"
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+            node -e 'const d=JSON.parse(require("fs").readFileSync("sync-result.json","utf8")); delete d.results; console.log(JSON.stringify(d,null,2));' >> "$GITHUB_STEP_SUMMARY" || cat sync-result.json >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
