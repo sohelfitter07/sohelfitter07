@@ -29,14 +29,30 @@ The app uses `tauri-plugin-updater` with GitHub Releases and `tauri-plugin-singl
    npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
    ```
 
-   The build writes the NSIS installer, its `.sig` file, and `latest.json` under `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`.
+   The build writes the NSIS installer and its `.sig` file under `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`.
 
-3. Create a GitHub Release in `sohelfitter07/sohelfitter07` tagged `v<version>` and upload:
+3. Create `latest.json` using the signature text from the `.sig` file:
+
+   ```json
+   {
+     "version": "0.1.0",
+     "notes": "Describe what changed.",
+     "pub_date": "2026-12-24T00:00:00Z",
+     "platforms": {
+       "windows-x86_64": {
+         "signature": "<contents of CFR Admin_<version>_x64-setup.exe.sig>",
+         "url": "https://github.com/sohelfitter07/sohelfitter07/releases/download/v<version>/CFR.Admin_<version>_x64-setup.exe"
+       }
+     }
+   }
+   ```
+
+4. Create a GitHub Release in `sohelfitter07/sohelfitter07` tagged `v<version>` and upload:
    - `CFR Admin_<version>_x64-setup.exe`
    - `CFR Admin_<version>_x64-setup.exe.sig`
    - `latest.json`
 
-   `latest.json` must point at the uploaded installer URL and contain the signature from the `.sig` file.
-4. Installed desktops check **Settings → Desktop app update → Check for updates**, download, install, and relaunch.
+   `latest.json` must point at the uploaded installer URL and contain the signature from the `.sig` file. GitHub replaces spaces in uploaded asset names with dots, so check the final download URL in the release page.
+5. Installed desktops check **Settings → Desktop app update → Check for updates**, download, install, and relaunch.
 
 Keep the private key backed up. If it is lost, existing installs cannot verify new updates and users must reinstall manually.
