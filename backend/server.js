@@ -66,6 +66,28 @@ async function requireEmailAccess(req, res, next) {
   }
 }
 
+// Daily GitHub Actions reconciliation can authenticate with a scoped shared
+// secret instead of a short-lived admin ID token. The secret is optional: when
+// unset, only signed-in admins can run the sync.
+async function requireEmailOrSyncAccess(req, res, next) {
+  const expected = (process.env.SYNC_MISSED_EMAILS_SECRET || "").trim();
+  const provided = (req.get("x-sync-secret") || "").trim();
+
+  if (expected && provided && provided.length === expected.length) {
+    const crypto = require("crypto");
+    const match = crypto.timingSafeEqual(
+      Buffer.from(provided),
+      Buffer.from(expected)
+    );
+    if (match) {
+      req.adminUser = { uid: "daily-gmail-sync", admin: true };
+      return next();
+    }
+  }
+
+  return requireEmailAccess(req, res, next);
+}
+
 // Public website form key. It ships in the page source, so it is not a real
 // secret: it only tags submissions that came from the CFR pages. The real
 // protection is the origin check, the rate limit, and field validation.
@@ -2058,6 +2080,7 @@ app.get("/api/health", (req, res) => {
       gmailWebhookOidc: true,
       aiProviderRetries: true,
       aiProfileDrafting: true,
+      phase6Efficiency: true,
     },
   });
 });
@@ -2723,7 +2746,7 @@ app.post("/api/gmail-webhook", async (req, res) => {
 });
 
 // ✅ Recover quote/contact requests whose Gmail watch notification was missed
-app.post("/api/sync-missed-emails", requireEmailAccess, async (req, res) => {
+app.post("/api/sync-missed-emails", requireEmailOrSyncAccess, async (req, res) => {
   const query =
     'subject:("New Quote Request" OR "New Contact Request") newer_than:14d';
 
