@@ -1754,47 +1754,38 @@
 }
 
 /* ============================================================
-   WINTER PROMOTION (2026)
-   Seasonal campaign block — amber accent on an ink band.
-   Tokens come from tokens.css with hard fallbacks so the block
-   still renders if the token sheet is cached or stale. Buttons
-   come from components.css.
+   SEASONAL — CHRISTMAS / NEW YEAR (2026–2027)
+   Temporary homepage block. Deep navy band with evergreen and
+   warm gold accents. REMOVE THIS WHOLE BLOCK after the first
+   week of January (with the matching section in index.html).
    ============================================================ */
-.winter-promo {
+.seasonal-promo {
   position: relative;
   overflow: hidden;
   box-sizing: border-box;
   width: 100%;
   max-width: min(96%, 1400px);
   margin: clamp(2rem, 4vw, 3rem) auto;
-  padding: clamp(2.5rem, 5vw, 4.5rem) clamp(1rem, 4vw, 2rem);
-  border: 1px solid rgba(245, 158, 11, 0.28);
+  padding: clamp(2.25rem, 5vw, 4rem) clamp(1rem, 4vw, 2rem);
+  border: 1px solid rgba(212, 169, 79, 0.3);
   border-radius: var(--radius-lg, 20px);
   background:
-    radial-gradient(1100px 480px at 8% -20%, rgba(99, 102, 241, 0.35), transparent 60%),
-    radial-gradient(900px 420px at 100% 0%, rgba(245, 158, 11, 0.18), transparent 55%),
+    radial-gradient(1000px 460px at 12% -20%, rgba(20, 83, 62, 0.55), transparent 60%),
+    radial-gradient(800px 400px at 100% 0%, rgba(212, 169, 79, 0.16), transparent 55%),
     var(--ink-950, #0b1020);
   color: var(--text-on-dark, #e2e8f0);
   text-align: center;
 }
 
-.winter-promo::before {
+.seasonal-promo::before {
   content: '';
   position: absolute;
   inset: 0 0 auto;
   height: 4px;
-  background: linear-gradient(
-    90deg,
-    var(--brand-500, #6366f1),
-    var(--amber-500, #f59e0b),
-    var(--brand-500, #6366f1)
-  );
+  background: linear-gradient(90deg, #14533e, #d4a94f, #14533e);
 }
 
-/* Standard page container so the block centers and pads like the rest of
-   the homepage. Scoped to the Winter section to avoid touching the other
-   .container wrappers. */
-.winter-promo .container {
+.seasonal-promo .container {
   box-sizing: border-box;
   width: 100%;
   max-width: 1080px;
@@ -1802,7 +1793,7 @@
   padding: 0;
 }
 
-.winter-promo-inner {
+.seasonal-promo-inner {
   position: relative;
   z-index: 1;
   width: 100%;
@@ -1810,77 +1801,92 @@
   margin: 0 auto;
 }
 
-.winter-badge {
+.seasonal-badge {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
   padding: 0.45rem 1rem;
-  border: 1px solid rgba(245, 158, 11, 0.45);
+  border: 1px solid rgba(212, 169, 79, 0.5);
   border-radius: var(--radius-pill, 999px);
-  background: rgba(245, 158, 11, 0.12);
-  color: var(--amber-300, #fcd34d);
+  background: rgba(20, 83, 62, 0.35);
+  color: #f1d9a6;
   font-size: var(--text-xs, 0.8125rem);
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
-.winter-title {
+.seasonal-title {
   margin: 1.25rem auto 0.75rem;
   color: #ffffff;
   font-family: var(--font-display, 'Montserrat', 'Poppins', sans-serif);
-  font-size: clamp(2rem, 4.5vw, 3.25rem);
+  font-size: clamp(1.75rem, 4vw, 2.75rem);
   font-weight: 800;
-  line-height: 1.15;
-  letter-spacing: -0.02em;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
 }
 
-.winter-title span {
+.seasonal-title span {
   display: block;
-  color: var(--amber-500, #f59e0b);
+  margin-top: 0.35rem;
+  color: #d4a94f;
+  font-size: clamp(1.15rem, 2.4vw, 1.65rem);
+  font-weight: 700;
 }
 
-.winter-subtitle {
+.seasonal-subtitle {
   max-width: 760px;
   margin: 0 auto;
-  color: var(--text-on-dark-muted, #94a3b8);
-  font-size: clamp(1rem, 2vw, 1.15rem);
+  color: var(--text-on-dark, #e2e8f0);
+  font-size: clamp(1rem, 2vw, 1.1rem);
   line-height: 1.7;
 }
 
-.winter-offer {
+.seasonal-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 1rem;
   max-width: 920px;
   margin: 2rem auto 0;
+  text-align: left;
 }
 
-.winter-offer-item {
-  padding: 1rem;
-  border: 1px solid var(--border-on-dark, rgba(255, 255, 255, 0.1));
+.seasonal-card {
+  padding: 1.25rem;
+  border: 1px solid var(--border-on-dark, rgba(255, 255, 255, 0.12));
   border-radius: var(--radius-md, 12px);
   background: rgba(255, 255, 255, 0.04);
 }
 
-.winter-offer-item strong {
-  display: block;
-  margin-bottom: 0.25rem;
-  color: var(--amber-500, #f59e0b);
+.seasonal-card h3 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+  color: #f1d9a6;
   font-family: var(--font-display, 'Montserrat', 'Poppins', sans-serif);
-  font-size: 1.2rem;
+  font-size: 1.05rem;
   font-weight: 700;
 }
 
-.winter-offer-item span {
-  color: var(--text-on-dark-muted, #94a3b8);
-  font-size: var(--text-sm, 0.9375rem);
-  line-height: 1.5;
+.seasonal-card h3 i {
+  color: #d4a94f;
+  font-size: 1.2rem;
 }
 
-/* Keep the three CTAs on one centered row; wrap only when the viewport
-   is too narrow. */
-.winter-actions {
+.seasonal-card ul {
+  margin: 0;
+  padding-left: 1.15rem;
+  color: var(--text-on-dark, #e2e8f0);
+  font-size: var(--text-sm, 0.9375rem);
+  line-height: 1.65;
+}
+
+.seasonal-card li + li {
+  margin-top: 0.4rem;
+}
+
+.seasonal-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1890,19 +1896,27 @@
   text-align: center;
 }
 
-.winter-actions .btn {
+.seasonal-actions .btn {
   flex: 0 1 auto;
   margin: 0;
+  min-height: 44px;
 }
 
-.winter-fineprint {
+.seasonal-fineprint {
+  max-width: 760px;
   margin: 1.25rem auto 0;
   color: var(--text-on-dark-muted, #94a3b8);
   font-size: var(--text-xs, 0.8125rem);
+  line-height: 1.6;
 }
 
 @media (max-width: 600px) {
-  .winter-actions .btn {
+  .seasonal-actions .btn {
     width: 100%;
   }
+
+  .seasonal-card {
+    padding: 1rem;
+  }
 }
+/* ═══ END SEASONAL CHRISTMAS / NEW YEAR STYLES ═══ */

@@ -54,9 +54,9 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700;800&amp;family=Poppins:wght@300;400;500;600;700;800&amp;display=swap" rel="stylesheet" />
     <link href="assets/css/headerfooter.css?v=20261030" rel="stylesheet" />
-    <link href="assets/css/home.css?v=20261028" rel="stylesheet" />
+    <link href="assets/css/home.css?v=20261225" rel="stylesheet" />
     <link href="assets/css/tokens.css?v=20261028" rel="stylesheet" />
-    <link href="assets/css/components.css?v=20261028" rel="stylesheet" />
+    <link href="assets/css/components.css?v=20261225" rel="stylesheet" />
   
     <!-- GTM Lazy Load -->
     <script>
@@ -440,64 +440,73 @@
       </div>
     </section>
 
-    <!-- ═══════════════════════════════════════════════
-         WINTER PROMOTION — seasonal campaign block
-         ═══════════════════════════════════════════════ -->
-    <section class="winter-promo" aria-labelledby="winter-promo-title">
+    <!-- ═══════════════════════════════════════════════════════════
+         SEASONAL — CHRISTMAS / NEW YEAR (2026–2027)
+         Easy to remove: delete this section, the "SEASONAL" block at the
+         end of assets/css/home.css, and the .seasonal-promo selectors in
+         assets/css/components.css. No other homepage code depends on it.
+         ═══════════════════════════════════════════════════════════ -->
+    <section class="seasonal-promo" id="holiday-service" aria-labelledby="seasonal-promo-title">
       <div class="container">
-        <div class="winter-promo-inner">
-          <span class="winter-badge">
-            <i class="fas fa-snowflake" aria-hidden="true"></i>
-            Winter 2026 · Priority booking window
+        <div class="seasonal-promo-inner">
+          <span class="seasonal-badge">
+            <i class="ri-sparkling-line" aria-hidden="true"></i>
+            Holiday service update · Ontario
           </span>
 
-          <h2 class="winter-title" id="winter-promo-title">
-            Beat the Winter Rush.
-            <span>Book Your Tune-Up Before the Holidays.</span>
+          <h2 class="seasonal-title" id="seasonal-promo-title">
+            Happy Holidays from Canadian Fitness Repair.
+            <span>Start the New Year with equipment that runs properly.</span>
           </h2>
 
-          <p class="winter-subtitle">
-            Cold weather is the quietest time of year for your equipment — and the
-            smartest time to service it. We inspect, clean, lubricate and calibrate
-            your treadmill, elliptical, bike or rower so it is ready the moment you are.
+          <p class="seasonal-subtitle">
+            A practical reminder for gyms, condos and home owners before the year-end break.
+            Book a tune-up or diagnostic now so your treadmills, ellipticals and strength
+            machines are ready for January.
           </p>
 
-          <div class="winter-offer">
-            <div class="winter-offer-item">
-              <strong>Full inspection</strong>
-              <span>Belt, deck, motor and console checked</span>
+          <div class="seasonal-grid">
+            <div class="seasonal-card">
+              <h3><i class="ri-calendar-event-line" aria-hidden="true"></i> Holiday service notice</h3>
+              <ul>
+                <li>Year-end diagnostics and repairs are available by appointment.</li>
+                <li>Holiday hours may vary — contact us to confirm availability.</li>
+                <li>Commercial gyms: schedule maintenance before your holiday closures.</li>
+              </ul>
             </div>
-            <div class="winter-offer-item">
-              <strong>Replacement parts warranty</strong>
-              <span>30 days belts &amp; rollers · 4 weeks electronics</span>
-            </div>
-            <div class="winter-offer-item">
-              <strong>Same-day slots</strong>
-              <span>Across Hamilton, Burlington and the GTA</span>
+            <div class="seasonal-card">
+              <h3><i class="ri-tools-line" aria-hidden="true"></i> New Year equipment readiness</h3>
+              <ul>
+                <li>Treadmill and elliptical tune-ups, belt checks and safety inspections.</li>
+                <li>Commercial gym maintenance plans for the January rush.</li>
+                <li>Pre-January safety checks for home and facility equipment.</li>
+              </ul>
             </div>
           </div>
 
-          <div class="winter-actions">
+          <div class="seasonal-actions">
             <a class="btn btn-primary" href="get-quote.html">
               <i class="fas fa-calendar-check" aria-hidden="true"></i>
-              Book Winter Tune-Up
+              Book a holiday or New Year visit
             </a>
             <a class="btn btn-call" href="tel:2899257239">
               <i class="fas fa-phone-alt" aria-hidden="true"></i>
               Call (289) 925-7239
             </a>
-            <a class="btn btn-whatsapp" href="https://wa.me/13653662162" target="_blank" rel="noopener">
-              <i class="fab fa-whatsapp" aria-hidden="true"></i>
-              WhatsApp a Technician
+            <a class="btn btn-secondary" href="commercial-residential.html">
+              <i class="fas fa-file-contract" aria-hidden="true"></i>
+              Gym maintenance plans
             </a>
           </div>
 
-          <p class="winter-fineprint">
-            Priority booking ends December 21, 2026. Parts quoted separately where required.
+          <p class="seasonal-fineprint">
+            Holiday hours may vary — contact us to confirm availability. Replacement parts warranty:
+            30 days on walking belts and rollers, 4 weeks on electronic components. No labour warranty.
           </p>
         </div>
       </div>
     </section>
+    <!-- ═══ END SEASONAL CHRISTMAS / NEW YEAR BLOCK ═══ -->
 
     <!-- ═══════════════════════════════════════════════
          TRUST PANEL — Why choose us
@@ -608,7 +617,7 @@
               </div>
               <div class="stat-item">
                 <div class="stat-number" data-count="30">30</div>
-                <div class="stat-label">Day Parts Warranty</div>
+                <div class="stat-label">Day Parts Warranty (Belts &amp; Rollers)</div>
               </div>
             </div>
           </div>
@@ -835,9 +844,9 @@
          ═══════════════════════════════════════════════ -->
     <section class="services" id="removal">
       <div class="section-header">
-        <span class="hero-tag">Fall Cleaning</span>
+        <span class="hero-tag">Equipment Removal</span>
         <h2 class="section-title">Equipment Removal &amp; Disposal</h2>
-        <p class="section-subtitle">Making room for new fall gear? We safely remove and recycle old fitness equipment — completely hassle-free.</p>
+        <p class="section-subtitle">Making room for new equipment? We safely remove and recycle old fitness equipment — completely hassle-free.</p>
       </div>
 
       <div class="services-grid">
