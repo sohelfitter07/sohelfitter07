@@ -54,7 +54,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700;800&amp;family=Poppins:wght@300;400;500;600;700;800&amp;display=swap" rel="stylesheet" />
     <link href="assets/css/headerfooter.css?v=20261030" rel="stylesheet" />
-    <link href="assets/css/home.css?v=20261228" rel="stylesheet" />
+    <link href="assets/css/home.css?v=20261229" rel="stylesheet" />
     <link href="assets/css/tokens.css?v=20261028" rel="stylesheet" />
     <link href="assets/css/components.css?v=20261226" rel="stylesheet" />
   
@@ -449,15 +449,26 @@
          ═══════════════════════════════════════════════════════════ -->
     <section class="seasonal-promo" id="holiday-service" aria-labelledby="seasonal-promo-title">
       <div class="seasonal-inner">
+        <!-- Seasonal snow: CSS-only, inside this panel only, off in reduced motion -->
+        <div class="seasonal-snow" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span><span></span><span></span>
+        </div>
         <div class="seasonal-heading">
           <span class="hero-tag seasonal-tag">
+            <svg class="seasonal-santa-hat" viewBox="0 0 64 48" width="36" height="28" aria-hidden="true" focusable="false">
+              <path d="M8 32C10 20 20 8 36 6C44 5 51 8 55 14C47 13 42 17 38 23C33 30 25 35 12 34Z" fill="#d43a2f"/>
+              <path d="M33 7c11-2 18 3 19 12-3-5-8-8-15-8-3 0-6 1-9 2 2-3 3-5 5-6z" fill="#b02a2a" opacity="0.55"/>
+              <path d="M4 32C14 28 26 28 36 30C39 31 40 35 38 38C27 34 15 34 6 38C3 38 2 34 4 32Z" fill="#ffffff"/>
+              <circle cx="55" cy="13" r="6.5" fill="#f8fafc"/>
+            </svg>
             <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12 2l2.2 6.2L20 6l-3.4 5.5L20 18l-5.8-2.2L12 22l-2.2-6.2L4 18l3.4-6.5L4 6l5.8 2.2L12 2z"/></svg>
-            Holiday &amp; New Year Service
+            Holiday &amp; New Year 2027 Service
           </span>
           <h2 class="section-title seasonal-title" id="seasonal-promo-title">
             <span class="seasonal-title__xmas">Merry Christmas</span>
             <span class="seasonal-title__amp">&amp;</span>
-            <span class="seasonal-title__ny">Happy New Year</span>
+            <span class="seasonal-title__ny">Happy New Year 2027</span>
             <span class="seasonal-title__from">from Canadian Fitness Repair</span>
           </h2>
           <div class="seasonal-divider" aria-hidden="true">
@@ -467,7 +478,8 @@
           </div>
           <p class="section-subtitle seasonal-subtitle">
             Book a year-end diagnostic or tune-up for your home gym, condo or commercial
-            facility before January. Holiday hours may vary — contact us to confirm availability.
+            facility before January, and welcome 2027 with equipment that runs properly.
+            Holiday hours may vary — contact us to confirm availability.
           </p>
         </div>
 

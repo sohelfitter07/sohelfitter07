@@ -1801,16 +1801,80 @@
   );
 }
 
+/* CSS-only snow inside the panel only */
+.seasonal-snow {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.seasonal-snow span {
+  position: absolute;
+  top: -12px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0) 70%);
+  opacity: 0;
+  animation: seasonal-fall 14s linear infinite;
+}
+
+.seasonal-snow span:nth-child(1) { left: 4%; width: 6px; height: 6px; animation-duration: 15s; animation-delay: 0s; --seasonal-drift: 22px; }
+.seasonal-snow span:nth-child(2) { left: 13%; width: 4px; height: 4px; animation-duration: 12s; animation-delay: -4s; --seasonal-drift: -16px; }
+.seasonal-snow span:nth-child(3) { left: 22%; width: 8px; height: 8px; animation-duration: 18s; animation-delay: -9s; --seasonal-drift: 18px; }
+.seasonal-snow span:nth-child(4) { left: 31%; width: 5px; height: 5px; animation-duration: 13s; animation-delay: -2s; --seasonal-drift: -20px; }
+.seasonal-snow span:nth-child(5) { left: 40%; width: 6px; height: 6px; animation-duration: 16s; animation-delay: -11s; --seasonal-drift: 14px; }
+.seasonal-snow span:nth-child(6) { left: 49%; width: 4px; height: 4px; animation-duration: 14s; animation-delay: -6s; --seasonal-drift: -12px; }
+.seasonal-snow span:nth-child(7) { left: 58%; width: 7px; height: 7px; animation-duration: 17s; animation-delay: -1s; --seasonal-drift: 20px; }
+.seasonal-snow span:nth-child(8) { left: 67%; width: 5px; height: 5px; animation-duration: 12s; animation-delay: -8s; --seasonal-drift: -18px; }
+.seasonal-snow span:nth-child(9) { left: 76%; width: 8px; height: 8px; animation-duration: 19s; animation-delay: -13s; --seasonal-drift: 16px; }
+.seasonal-snow span:nth-child(10) { left: 85%; width: 4px; height: 4px; animation-duration: 13s; animation-delay: -3s; --seasonal-drift: -14px; }
+.seasonal-snow span:nth-child(11) { left: 92%; width: 6px; height: 6px; animation-duration: 15s; animation-delay: -10s; --seasonal-drift: 12px; }
+.seasonal-snow span:nth-child(12) { left: 97%; width: 5px; height: 5px; animation-duration: 16s; animation-delay: -7s; --seasonal-drift: -16px; }
+
+@keyframes seasonal-fall {
+  0% {
+    top: -12px;
+    transform: translateX(0);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.55;
+  }
+  85% {
+    opacity: 0.4;
+  }
+  100% {
+    top: 100%;
+    transform: translateX(var(--seasonal-drift, 16px));
+    opacity: 0;
+  }
+}
+
+/* Keep content above the snow layer */
+.seasonal-heading,
+.seasonal-grid,
+.seasonal-actions,
+.seasonal-fineprint {
+  position: relative;
+  z-index: 1;
+}
+
 .seasonal-heading {
   max-width: 800px;
   margin: 0 auto 2.5rem;
 }
 
 .seasonal-tag {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
   margin-bottom: 1.25rem;
+  padding-right: 1.9rem;
+  max-width: 100%;
   background: rgba(22, 101, 52, 0.28);
   border: 1px solid rgba(224, 170, 62, 0.4);
   color: #f6c453;
@@ -1819,6 +1883,21 @@
 .seasonal-tag svg {
   color: #f6c453;
   flex: 0 0 auto;
+}
+
+/* Small perched Santa hat on the badge corner */
+.seasonal-tag .seasonal-santa-hat {
+  position: absolute;
+  top: -14px;
+  right: -9px;
+  width: 36px;
+  height: 28px;
+  color: inherit;
+  transform: rotate(-15deg);
+  transform-origin: 20% 100%;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.35));
+  z-index: 2;
 }
 
 .seasonal-title {
@@ -2035,6 +2114,17 @@
     margin-bottom: 2rem;
   }
 
+  .seasonal-tag {
+    padding-right: 1.75rem;
+  }
+
+  .seasonal-tag .seasonal-santa-hat {
+    width: 32px;
+    height: 25px;
+    top: -12px;
+    right: -8px;
+  }
+
   .seasonal-title__from {
     font-size: 0.66em;
   }
@@ -2050,6 +2140,13 @@
 
   .seasonal-card {
     padding: 1.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seasonal-snow span {
+    animation: none;
+    display: none;
   }
 }
 /* ═══ END SEASONAL CHRISTMAS / NEW YEAR STYLES ═══ */
