@@ -3084,11 +3084,16 @@ const AI_PRESETS = new Set([
 ]);
 const AI_DRAFT_LIMITS = {
   customerName: 120,
+  customerEmail: 160,
+  customerPhone: 40,
+  customerCity: 120,
   equipment: 240,
   issue: 1500,
   status: 80,
   offeredDate: 500,
   offeredTimeWindow: 200,
+  startTime: 10,
+  endTime: 10,
   serviceFee: 80,
   customerMessage: 4000,
   threadContextSnippet: 4000,
@@ -3100,6 +3105,10 @@ const AI_DRAFT_LIMITS = {
   repeatClient: 80,
   previousJobs: 600,
   openSlots: 500,
+  quoteMode: 40,
+  quoteServiceType: 240,
+  quoteLineItems: 4000,
+  quoteTotal: 80,
 };
 const AI_ALLOWED_DRAFT_FIELDS = new Set([
   ...Object.keys(AI_DRAFT_LIMITS),
@@ -3159,6 +3168,8 @@ const AI_CHANNEL_GUIDANCE = {
     "CHANNEL: EMAIL. Write a complete, concise email body with a friendly greeting addressed to the customer by name when known, short paragraphs, and the required sign-off. Plain text only.",
   sms: "CHANNEL: SMS. Write a concise, SMS-friendly text message: a brief greeting (customer name when known), 1 to 3 short sentences, and the required sign-off. Keep it under about 320 characters when possible. Use plain text with clean line breaks. Do not use markdown asterisks, headings, bullet points, or links.",
 };
+
+const AI_QUOTE_GUIDANCE = `QUOTE REPLY MODE (quoteMode=quote_reply): You are drafting the wording for the CFR standard quote email. The app always adds the fixed standard blocks from the modal form fields. Return only two parts: (1) one short intro paragraph that greets the customer by first name is not needed (the app adds the greeting) and references the actual equipment/model and reported issue, then (2) a line exactly "SERVICE SCOPE:" followed by short bullet lines that cover every selected line item, the custom service type, custom notes, and the issue. Do not return Appointment Details, Parts Policy, Payment Terms, the Terms & Conditions link, or a sign-off; the app inserts those from the form. Never invent, change, or replace the date, start time, end time, arrival window, service address, service fee, or quoted total. Never use $150 or any standard city fee when a fee is supplied. Never show Moving, Relocation, or Reassembly bullets unless the selected service type is Relocation & Moving. Use full equipment model text when supplied. Use plain text with short sentence bullets.`;
 
 const AI_PRESET_GUIDANCE = {
   reply:
@@ -3738,13 +3749,17 @@ function validateAiDraftPayload(body) {
   return { value };
 }
 
-function buildAiSystemPrompt(channel, preset, profile) {
-  return [
+function buildAiSystemPrompt(channel, preset, profile, data = {}) {
+  const sections = [
     CFR_AI_SYSTEM_PROMPT,
     AI_CHANNEL_GUIDANCE[channel],
     `PRESET: ${preset}. ${AI_PRESET_GUIDANCE[preset]}`,
     buildAiProfilePrompt(profile || DEFAULT_AI_PROFILE),
-  ].join("\n\n");
+  ];
+  if (data.quoteMode === "quote_reply") {
+    sections.push(AI_QUOTE_GUIDANCE);
+  }
+  return sections.join("\n\n");
 }
 
 function buildAiUserPrompt(data, options = {}) {
@@ -3783,6 +3798,26 @@ function buildAiUserPrompt(data, options = {}) {
   ];
   for (const [label, value] of liveFields) {
     if (value) extraLines.push(`- ${label}: ${value}`);
+  }
+
+  if (data.quoteMode === "quote_reply") {
+    extraLines.push(
+      `- Customer email: ${data.customerEmail || "(not provided)"}`,
+      `- Customer phone: ${data.customerPhone || "(not provided)"}`,
+      `- Customer city / location: ${data.customerCity || "(not provided)"}`,
+      `- Quote service type: ${data.quoteServiceType || "(not provided)"}`,
+      `- Selected date: ${
+        data.offeredDate || "(not provided — require the modal date)"
+      }`,
+      `- Start time: ${data.startTime || "(not provided)"}`,
+      `- End time: ${data.endTime || "(not provided)"}`,
+      `- Structured quote line items (JSON from the modal form): ${
+        data.quoteLineItems || "[]"
+      }`,
+      `- Quoted total / service fee from the modal form: ${
+        data.quoteTotal || data.serviceFee || "(not provided)"
+      }`
+    );
   }
 
   const sections = [
@@ -4174,8 +4209,18 @@ app.post("/api/ai/draft-reply", requireEmailAccess, async (req, res) => {
     console.warn("[AI] Context load failed:", error?.code || error?.name || "error");
   }
 
-  const merged = { ...data, ...live };
-  const systemPrompt = buildAiSystemPrompt(data.channel, data.preset, profile);
+  // Quote form fields must win over saved appointment values so the modal
+  // date, time, address, line items, and fee are never overwritten.
+  const merged =
+    data.quoteMode === "quote_reply"
+      ? { ...live, ...data }
+      : { ...data, ...live };
+  const systemPrompt = buildAiSystemPrompt(
+    data.channel,
+    data.preset,
+    profile,
+    data
+  );
   const userPrompt = buildAiUserPrompt(merged, { styleExamples, live });
   const result = await runAiDraft({
     systemPrompt,
