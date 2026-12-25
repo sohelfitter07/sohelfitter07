@@ -1755,168 +1755,382 @@
 
 /* ============================================================
    SEASONAL — CHRISTMAS / NEW YEAR (2026–2027)
-   Temporary homepage block. Deep navy band with evergreen and
-   warm gold accents. REMOVE THIS WHOLE BLOCK after the first
-   week of January (with the matching section in index.html).
+   Temporary homepage block. Deep navy + evergreen palette with
+   warm gold accents, asymmetric two-column layout on desktop.
+   Uses the site font stack only (Montserrat / Poppins tokens).
+   REMOVE THIS WHOLE BLOCK in January together with the matching
+   <section class="seasonal-promo"> in index.html.
    ============================================================ */
 .seasonal-promo {
   position: relative;
   overflow: hidden;
   box-sizing: border-box;
   width: 100%;
-  max-width: min(96%, 1400px);
+  max-width: min(96%, 1320px);
   margin: clamp(2rem, 4vw, 3rem) auto;
-  padding: clamp(2.25rem, 5vw, 4rem) clamp(1rem, 4vw, 2rem);
-  border: 1px solid rgba(212, 169, 79, 0.3);
-  border-radius: var(--radius-lg, 20px);
+  padding: clamp(2.25rem, 4.5vw, 4rem) clamp(1.25rem, 4vw, 3.5rem);
+  border: 1px solid rgba(212, 169, 79, 0.24);
+  border-radius: clamp(20px, 2vw, 28px);
   background:
-    radial-gradient(1000px 460px at 12% -20%, rgba(20, 83, 62, 0.55), transparent 60%),
-    radial-gradient(800px 400px at 100% 0%, rgba(212, 169, 79, 0.16), transparent 55%),
-    var(--ink-950, #0b1020);
+    radial-gradient(900px 420px at 88% -10%, rgba(212, 169, 79, 0.16), transparent 62%),
+    radial-gradient(820px 460px at 0% 110%, rgba(18, 74, 56, 0.6), transparent 62%),
+    linear-gradient(135deg, #07111f 0%, #0b1a2b 48%, #0b211d 100%);
   color: var(--text-on-dark, #e2e8f0);
-  text-align: center;
+  box-shadow: 0 28px 60px rgba(3, 8, 18, 0.45);
 }
 
 .seasonal-promo::before {
   content: '';
   position: absolute;
   inset: 0 0 auto;
-  height: 4px;
-  background: linear-gradient(90deg, #14533e, #d4a94f, #14533e);
+  height: 3px;
+  background: linear-gradient(90deg, rgba(212, 169, 79, 0), #e2bb69 30%, #f1d9a6 50%, #e2bb69 70%, rgba(212, 169, 79, 0));
 }
 
-.seasonal-promo .container {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 1080px;
-  margin: 0 auto;
-  padding: 0;
+.seasonal-orb {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
 }
 
-.seasonal-promo-inner {
+.seasonal-orb--gold {
+  width: 420px;
+  height: 420px;
+  top: -190px;
+  right: -130px;
+  background: radial-gradient(circle, rgba(226, 187, 105, 0.28), transparent 68%);
+}
+
+.seasonal-orb--green {
+  width: 460px;
+  height: 460px;
+  bottom: -240px;
+  left: -160px;
+  background: radial-gradient(circle, rgba(22, 92, 70, 0.45), transparent 68%);
+}
+
+.seasonal-wrap {
   position: relative;
   z-index: 1;
   width: 100%;
-  max-width: 1080px;
+  max-width: 1160px;
   margin: 0 auto;
 }
 
-.seasonal-badge {
+.seasonal-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: clamp(2rem, 4vw, 3.5rem);
+  align-items: center;
+}
+
+/* ── Left column: message + CTAs ── */
+.seasonal-copy {
+  min-width: 0;
+}
+
+.seasonal-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.45rem 1rem;
-  border: 1px solid rgba(212, 169, 79, 0.5);
+  gap: 0.55rem;
+  padding: 0.4rem 0.9rem;
+  border: 1px solid rgba(212, 169, 79, 0.4);
   border-radius: var(--radius-pill, 999px);
-  background: rgba(20, 83, 62, 0.35);
+  background: rgba(18, 74, 56, 0.35);
   color: #f1d9a6;
-  font-size: var(--text-xs, 0.8125rem);
+  font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  line-height: 1.4;
+}
+
+.seasonal-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e2bb69;
+  box-shadow: 0 0 0 3px rgba(226, 187, 105, 0.2);
+  flex: 0 0 auto;
+}
+
+.seasonal-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 1.5rem 0 0;
+  color: #e2bb69;
+  font-family: var(--font-body, 'Poppins', sans-serif);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  line-height: 1.4;
   text-transform: uppercase;
 }
 
+.seasonal-eyebrow::before {
+  content: '';
+  width: 34px;
+  height: 1px;
+  background: linear-gradient(90deg, #e2bb69, rgba(226, 187, 105, 0.2));
+  flex: 0 0 auto;
+}
+
 .seasonal-title {
-  margin: 1.25rem auto 0.75rem;
+  margin: 0.85rem 0 0;
   color: #ffffff;
   font-family: var(--font-display, 'Montserrat', 'Poppins', sans-serif);
-  font-size: clamp(1.75rem, 4vw, 2.75rem);
+  font-size: clamp(2rem, 3.4vw, 3rem);
   font-weight: 800;
-  line-height: 1.2;
-  letter-spacing: -0.015em;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
 }
 
 .seasonal-title span {
   display: block;
-  margin-top: 0.35rem;
-  color: #d4a94f;
-  font-size: clamp(1.15rem, 2.4vw, 1.65rem);
-  font-weight: 700;
+  margin-top: 0.15em;
+  color: #e9c67f;
 }
 
-.seasonal-subtitle {
-  max-width: 760px;
-  margin: 0 auto;
-  color: var(--text-on-dark, #e2e8f0);
-  font-size: clamp(1rem, 2vw, 1.1rem);
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .seasonal-title span {
+    background: linear-gradient(95deg, #f7e0ae 0%, #e2bb69 55%, #c99a3f 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    color: transparent;
+  }
+}
+
+.seasonal-lead {
+  max-width: 34rem;
+  margin: 1.15rem 0 0;
+  color: #d7e0ec;
+  font-size: clamp(0.98rem, 1.3vw, 1.08rem);
   line-height: 1.7;
 }
 
-.seasonal-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 1rem;
-  max-width: 920px;
-  margin: 2rem auto 0;
-  text-align: left;
-}
-
-.seasonal-card {
-  padding: 1.25rem;
-  border: 1px solid var(--border-on-dark, rgba(255, 255, 255, 0.12));
-  border-radius: var(--radius-md, 12px);
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.seasonal-card h3 {
+.seasonal-note {
   display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin: 0 0 0.75rem;
+  align-items: flex-start;
+  gap: 0.55rem;
+  margin: 1.15rem 0 0;
   color: #f1d9a6;
-  font-family: var(--font-display, 'Montserrat', 'Poppins', sans-serif);
-  font-size: 1.05rem;
-  font-weight: 700;
+  font-size: 0.9rem;
+  font-weight: 500;
+  line-height: 1.5;
 }
 
-.seasonal-card h3 i {
-  color: #d4a94f;
-  font-size: 1.2rem;
-}
-
-.seasonal-card ul {
-  margin: 0;
-  padding-left: 1.15rem;
-  color: var(--text-on-dark, #e2e8f0);
-  font-size: var(--text-sm, 0.9375rem);
-  line-height: 1.65;
-}
-
-.seasonal-card li + li {
-  margin-top: 0.4rem;
+.seasonal-note svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: #e2bb69;
 }
 
 .seasonal-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
   gap: 0.75rem;
-  margin: 2rem auto 0;
-  text-align: center;
+  margin: 1.75rem 0 0;
 }
 
-.seasonal-actions .btn {
-  flex: 0 1 auto;
-  margin: 0;
-  min-height: 44px;
+.seasonal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  min-height: 48px;
+  padding: 0.85rem 1.35rem;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  font-family: var(--font-body, 'Poppins', sans-serif);
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  text-decoration: none;
+  transition: background-color 0.2s ease, border-color 0.2s ease,
+    color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.seasonal-btn svg {
+  flex: 0 0 auto;
+}
+
+.seasonal-btn:hover {
+  transform: translateY(-2px);
+}
+
+.seasonal-btn:focus-visible {
+  outline: 2px solid #f1d9a6;
+  outline-offset: 3px;
+}
+
+.seasonal-btn--gold {
+  background: linear-gradient(135deg, #f5d38a 0%, #e2bb69 50%, #cf9f45 100%);
+  border-color: #e9c67f;
+  color: #14202e;
+  box-shadow: 0 10px 24px rgba(207, 159, 69, 0.3);
+}
+
+.seasonal-btn--gold:hover,
+.seasonal-btn--gold:focus-visible {
+  background: linear-gradient(135deg, #fbe3a8 0%, #ecc878 50%, #d6a94f 100%);
+  color: #0f1824;
+  box-shadow: 0 14px 30px rgba(207, 159, 69, 0.42);
+}
+
+.seasonal-btn--outline {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.32);
+  color: #ffffff;
+}
+
+.seasonal-btn--outline:hover,
+.seasonal-btn--outline:focus-visible {
+  background: rgba(212, 169, 79, 0.14);
+  border-color: rgba(226, 187, 105, 0.75);
+  color: #f7e6c1;
+}
+
+.seasonal-btn--phone {
+  background: transparent;
+  border-color: rgba(212, 169, 79, 0.42);
+  color: #f1d9a6;
+}
+
+.seasonal-btn--phone:hover,
+.seasonal-btn--phone:focus-visible {
+  background: rgba(212, 169, 79, 0.12);
+  border-color: rgba(226, 187, 105, 0.8);
+  color: #fbe8c2;
 }
 
 .seasonal-fineprint {
-  max-width: 760px;
-  margin: 1.25rem auto 0;
-  color: var(--text-on-dark-muted, #94a3b8);
-  font-size: var(--text-xs, 0.8125rem);
-  line-height: 1.6;
+  max-width: 34rem;
+  margin: 1.5rem 0 0;
+  padding-top: 1.1rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  color: #a9b6c7;
+  font-size: 0.8125rem;
+  line-height: 1.65;
+}
+
+/* ── Right column: service highlights ── */
+.seasonal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.seasonal-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  padding: 1.1rem 1.15rem;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0.025));
+  box-shadow: 0 12px 30px rgba(3, 10, 22, 0.28);
+  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.seasonal-item:hover {
+  border-color: rgba(226, 187, 105, 0.45);
+  transform: translateY(-2px);
+  box-shadow: 0 16px 34px rgba(3, 10, 22, 0.36);
+}
+
+.seasonal-item__icon {
+  flex: 0 0 auto;
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  border: 1px solid rgba(226, 187, 105, 0.32);
+  background: linear-gradient(150deg, rgba(226, 187, 105, 0.2), rgba(226, 187, 105, 0.06));
+  color: #e9c67f;
+}
+
+.seasonal-item__text {
+  min-width: 0;
+}
+
+.seasonal-item__text h3 {
+  margin: 0;
+  color: #ffffff;
+  font-family: var(--font-display, 'Montserrat', 'Poppins', sans-serif);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.005em;
+  line-height: 1.35;
+}
+
+.seasonal-item__text p {
+  margin: 0.3rem 0 0;
+  color: #c3cddb;
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
+@media (max-width: 920px) {
+  .seasonal-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2rem;
+  }
+
+  .seasonal-copy {
+    text-align: left;
+  }
 }
 
 @media (max-width: 600px) {
-  .seasonal-actions .btn {
-    width: 100%;
+  .seasonal-promo {
+    padding: 2rem 1.1rem 1.9rem;
+    border-radius: 20px;
   }
 
-  .seasonal-card {
+  .seasonal-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .seasonal-btn {
+    width: 100%;
+    min-height: 48px;
+  }
+
+  .seasonal-item {
     padding: 1rem;
+    gap: 0.85rem;
+  }
+
+  .seasonal-item__icon {
+    width: 42px;
+    height: 42px;
+  }
+
+  .seasonal-item__text p {
+    font-size: 0.84rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seasonal-btn,
+  .seasonal-item {
+    transition: none;
+  }
+
+  .seasonal-btn:hover,
+  .seasonal-item:hover {
+    transform: none;
   }
 }
 /* ═══ END SEASONAL CHRISTMAS / NEW YEAR STYLES ═══ */

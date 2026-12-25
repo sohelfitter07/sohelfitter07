@@ -442,67 +442,90 @@
 
     <!-- ═══════════════════════════════════════════════════════════
          SEASONAL — CHRISTMAS / NEW YEAR (2026–2027)
-         Easy to remove: delete this section, the "SEASONAL" block at the
-         end of assets/css/home.css, and the .seasonal-promo selectors in
-         assets/css/components.css. No other homepage code depends on it.
+         Easy to remove in January: delete this section and the matching
+         "SEASONAL" block in assets/css/home.css. No other homepage code
+         depends on it, and no SEO metadata lives here.
          ═══════════════════════════════════════════════════════════ -->
     <section class="seasonal-promo" id="holiday-service" aria-labelledby="seasonal-promo-title">
-      <div class="container">
-        <div class="seasonal-promo-inner">
-          <span class="seasonal-badge">
-            <i class="ri-sparkling-line" aria-hidden="true"></i>
-            Holiday service update · Ontario
-          </span>
+      <span class="seasonal-orb seasonal-orb--gold" aria-hidden="true"></span>
+      <span class="seasonal-orb seasonal-orb--green" aria-hidden="true"></span>
 
-          <h2 class="seasonal-title" id="seasonal-promo-title">
-            Happy Holidays from Canadian Fitness Repair.
-            <span>Start the New Year with equipment that runs properly.</span>
-          </h2>
+      <div class="seasonal-wrap">
+        <div class="seasonal-layout">
+          <div class="seasonal-copy">
+            <span class="seasonal-pill">
+              <span class="seasonal-dot" aria-hidden="true"></span>
+              By Appointment • Ontario / Canada
+            </span>
 
-          <p class="seasonal-subtitle">
-            A practical reminder for gyms, condos and home owners before the year-end break.
-            Book a tune-up or diagnostic now so your treadmills, ellipticals and strength
-            machines are ready for January.
-          </p>
+            <p class="seasonal-eyebrow">Holiday &amp; New Year Service</p>
 
-          <div class="seasonal-grid">
-            <div class="seasonal-card">
-              <h3><i class="ri-calendar-event-line" aria-hidden="true"></i> Holiday service notice</h3>
-              <ul>
-                <li>Year-end diagnostics and repairs are available by appointment.</li>
-                <li>Holiday hours may vary — contact us to confirm availability.</li>
-                <li>Commercial gyms: schedule maintenance before your holiday closures.</li>
-              </ul>
+            <h2 class="seasonal-title" id="seasonal-promo-title">
+              A Strong Finish to the Year.
+              <span>Equipment Ready for January.</span>
+            </h2>
+
+            <p class="seasonal-lead">
+              Thank you for trusting Canadian Fitness Repair through 2026. Before the
+              year-end break, book a diagnostic or tune-up for your home gym, condo or
+              commercial facility across Ontario.
+            </p>
+
+            <p class="seasonal-note">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+              Holiday hours may vary — contact us to confirm availability.
+            </p>
+
+            <div class="seasonal-actions">
+              <a class="seasonal-btn seasonal-btn--gold" href="get-quote.html">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/><path d="m9 15 2 2 4-4"/></svg>
+                Book a holiday or New Year visit
+              </a>
+              <a class="seasonal-btn seasonal-btn--outline" href="commercial-residential.html">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16"/><path d="M16 9h2a2 2 0 0 1 2 2v10"/><path d="M2 21h20"/><path d="M8 7h4M8 11h4M8 15h4"/></svg>
+                Gym maintenance plans
+              </a>
+              <a class="seasonal-btn seasonal-btn--phone" href="tel:2899257239">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.7a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.4-1.1a2 2 0 0 1 2.1-.5c.9.3 1.8.5 2.7.6a2 2 0 0 1 1.7 2z"/></svg>
+                Call (289) 925-7239
+              </a>
             </div>
-            <div class="seasonal-card">
-              <h3><i class="ri-tools-line" aria-hidden="true"></i> New Year equipment readiness</h3>
-              <ul>
-                <li>Treadmill and elliptical tune-ups, belt checks and safety inspections.</li>
-                <li>Commercial gym maintenance plans for the January rush.</li>
-                <li>Pre-January safety checks for home and facility equipment.</li>
-              </ul>
-            </div>
+
+            <p class="seasonal-fineprint">
+              Warranty applies to replacement parts only: 30 days on walking belts and rollers,
+              4 weeks on electronic components; no labour warranty.
+            </p>
           </div>
 
-          <div class="seasonal-actions">
-            <a class="btn btn-primary" href="get-quote.html">
-              <i class="fas fa-calendar-check" aria-hidden="true"></i>
-              Book a holiday or New Year visit
-            </a>
-            <a class="btn btn-call" href="tel:2899257239">
-              <i class="fas fa-phone-alt" aria-hidden="true"></i>
-              Call (289) 925-7239
-            </a>
-            <a class="btn btn-secondary" href="commercial-residential.html">
-              <i class="fas fa-file-contract" aria-hidden="true"></i>
-              Gym maintenance plans
-            </a>
-          </div>
-
-          <p class="seasonal-fineprint">
-            Holiday hours may vary — contact us to confirm availability. Replacement parts warranty:
-            30 days on walking belts and rollers, 4 weeks on electronic components. No labour warranty.
-          </p>
+          <ul class="seasonal-list" aria-label="Holiday and New Year services">
+            <li class="seasonal-item">
+              <span class="seasonal-item__icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/><path d="m9 15 2 2 4-4"/></svg>
+              </span>
+              <div class="seasonal-item__text">
+                <h3>Year-End Diagnostic</h3>
+                <p>Full inspection of belts, motors, decks and consoles before the year closes.</p>
+              </div>
+            </li>
+            <li class="seasonal-item">
+              <span class="seasonal-item__icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.1-2.1 2.4-2.2z"/></svg>
+              </span>
+              <div class="seasonal-item__text">
+                <h3>New Year Tune-Up</h3>
+                <p>Cleaning, lubrication, calibration and safety checks for treadmills and ellipticals.</p>
+              </div>
+            </li>
+            <li class="seasonal-item">
+              <span class="seasonal-item__icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M4 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16"/><path d="M16 9h2a2 2 0 0 1 2 2v10"/><path d="M2 21h20"/><path d="M8 7h4M8 11h4M8 15h4"/></svg>
+              </span>
+              <div class="seasonal-item__text">
+                <h3>Commercial Gym Maintenance</h3>
+                <p>Scheduled service plans for gyms, condos and facilities ahead of the January rush.</p>
+              </div>
+            </li>
+          </ul>
         </div>
       </div>
     </section>
