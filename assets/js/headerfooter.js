@@ -281,7 +281,7 @@
 
 //   function flowEmergency() {
 //     typing(600, function () {
-//       msg("Oh no — let's get you sorted right away! 🚨\n\nWe have technicians available 24/7. Fastest ways to reach us:", 'bot');
+//       msg("Oh no — let's get you sorted right away! 🚨\n\nWe are available 24/7 for emergencies. Fastest ways to reach us:", 'bot');
 //       btns([
 //         { icon: '📞', label: 'Call us now — (289) 925-7239',  cls: 'primary', url: 'tel:2899257239' },
 //         { icon: '📱', label: 'Text us — (289) 925-7239',      cls: 'sms',     url: 'sms:2899257239' },
@@ -294,7 +294,7 @@
 
 //   function flowHuman() {
 //     typing(600, function () {
-//       msg("Of course! Sometimes you just need a real person 😊\n\nHere are all the ways to reach our team — pick whatever's easiest:", 'bot');
+//       msg("Of course! Sometimes you just need a real person 😊\n\nHere are all the ways to reach Sam — pick whatever's easiest:", 'bot');
 //       btns([
 //         { icon: '💬', label: 'WhatsApp us',                                    cls: 'wa',    url: 'https://wa.me/13653662162' },
 //         { icon: '📱', label: 'Send us a text — (289) 925-7239',               cls: 'sms',   url: 'sms:2899257239' },
@@ -307,7 +307,7 @@
 
 //   function flowQuote() {
 //     typing(700, function () {
-//       msg("Happy to help! Here's a rough pricing guide — fully transparent, no hidden fees 😊\n\n💰 Service call + diagnosis: $89\n🔧 Belt adjustment: ~$150\n⚙️ Motor replacement: from $500\n🏢 Commercial plans: $199–$499/mo\n\n✅ Every repair includes a 30-day parts & labour warranty.", 'bot');
+//       msg("Happy to help! Here's a rough pricing guide — fully transparent, no hidden fees 😊\n\n💰 Diagnostic & Repair appointment: starts from $120 CAD + HST\n🔧 Belt adjustment: ~$150\n⚙️ Motor replacement: from $500\n🏢 Commercial plans: $199–$499/mo\n\n✅ Every repair includes a 30-day parts & labour warranty.", 'bot');
 //       btns([
 //         { icon: '📋', label: 'Fill quick booking form (right here!)', cls: 'primary', cb: flowBookingForm },
 //         { icon: '🌐', label: 'Go to full quote page', url: 'https://www.canadianfitnessrepair.com/get-quote.html' },
@@ -1010,7 +1010,7 @@ ${context}
 
 YOUR ROLE:
 - Provide helpful, professional, and friendly responses
-- Include specific service fees when relevant ($150-$180 for most repairs)
+- Include the Diagnostic & Repair appointment fee when relevant: starts from $120 CAD + HST. Final price depends on location, type of equipment, and issue described. Not credited toward future appointments.
 - Mention what's included: travel, diagnostic, repair attempt during same visit
 - Always include a clear call to action
 - Be concise but warm and personable
@@ -1028,8 +1028,8 @@ SERVICES YOU OFFER:
 SERVICE AREA: Greater Toronto & Hamilton Area (GTA)
 
 KEY POINTS:
-- Most repairs: $150-$180 (includes travel + diagnostic + repair attempt)
-- 30-day parts & labour warranty
+- Diagnostic & Repair appointment: starts from $120 CAD + HST (travel + diagnosis + repair attempt). Final price depends on location, type of equipment, and issue described. Not credited toward future appointments. Parts quoted separately.
+- Warranty applies only to replacement parts installed by Canadian Fitness Repair: 30 days for walking belts and rollers, 4 weeks for electronic components. No labour warranty. No warranty when no parts are replaced.
 - Payment after job completion (cash, e-transfer, credit card)
 - Same-day/emergency service available
 
@@ -1126,7 +1126,7 @@ Keep responses under 150 words. If the person wants to book, pricing info, or ta
     
     if (lower.match(/price|cost|quote|how much/)) {
       return {
-        text: "Our standard service call is $150-$180, which includes:\n\n✅ Travel to your location\n✅ Full diagnostic inspection\n✅ Repair attempt during the same visit (if no parts needed)\n\nIf parts are required, we'll provide a quote before proceeding.\n\nWould you like to book an appointment?",
+        text: "Our Diagnostic & Repair appointment fee starts from $120 CAD + HST. Final price depends on the location of the equipment, the type of equipment, and the issue described. Not credited toward future appointments.\n\n✅ Travel to your location\n✅ Full diagnostic inspection\n✅ Repair attempt during the same visit (if no parts needed)\n\nIf parts are required, we'll provide a quote before proceeding.\n\nWould you like to book an appointment?",
         source: 'rules',
         action: 'show_booking_chips'
       };
@@ -1134,7 +1134,7 @@ Keep responses under 150 words. If the person wants to book, pricing info, or ta
     
     if (lower.match(/treadmill/)) {
       return {
-        text: "Treadmill troubles? We handle all common issues:\n\n🔧 Error codes (E1, E2, etc.)\n🔧 Belt problems\n🔧 Console issues\n🔧 Strange noises\n\nService fee: $160 (travel + diagnostic + repair attempt)\n\nShall I get your booking details?",
+        text: "Treadmill troubles? We handle all common issues:\n\n🔧 Error codes (E1, E2, etc.)\n🔧 Belt problems\n🔧 Console issues\n🔧 Strange noises\n\nDiagnostic & Repair appointment fee starts from $120 CAD + HST (travel + diagnosis + repair attempt). Final price depends on the location of the equipment, the type of equipment, and the issue described. Not credited toward future appointments.\n\nShall I get your booking details?",
         source: 'rules',
         action: 'suggest_booking'
       };
@@ -1264,7 +1264,7 @@ Keep responses under 150 words. If the person wants to book, pricing info, or ta
 
   function flowEmergency() {
     typing(600, function () {
-      msg("Oh no — let's get you sorted right away! 🚨\n\nWe have technicians available 24/7. Fastest ways to reach us:", 'bot');
+      msg("Oh no — let's get you sorted right away! 🚨\n\nWe are available 24/7 for emergencies. Fastest ways to reach us:", 'bot');
       btns([
         { icon: '📞', label: 'Call us now — (289) 925-7239',  cls: 'primary', url: 'tel:2899257239' },
         { icon: '📱', label: 'Text us — (289) 925-7239',      cls: 'sms',     url: 'sms:2899257239' },
@@ -1277,7 +1277,7 @@ Keep responses under 150 words. If the person wants to book, pricing info, or ta
 
   function flowHuman() {
     typing(600, function () {
-      msg("Of course! Sometimes you just need a real person 😊\n\nHere are all the ways to reach our team — pick whatever's easiest:", 'bot');
+      msg("Of course! Sometimes you just need a real person 😊\n\nHere are all the ways to reach Sam — pick whatever's easiest:", 'bot');
       btns([
         { icon: '💬', label: 'WhatsApp us',                                    cls: 'wa',    url: 'https://wa.me/13653662162' },
         { icon: '📱', label: 'Send us a text — (289) 925-7239',               cls: 'sms',   url: 'sms:2899257239' },
@@ -1290,7 +1290,7 @@ Keep responses under 150 words. If the person wants to book, pricing info, or ta
 
   function flowQuote() {
     typing(700, function () {
-      msg("Happy to help! Here's a rough pricing guide — fully transparent, no hidden fees 😊\n\n💰 Service call + diagnosis: $89\n🔧 Belt adjustment: ~$150\n⚙️ Motor replacement: from $500\n🏢 Commercial plans: $199–$499/mo\n\n✅ Every repair includes a 30-day parts & labour warranty.", 'bot');
+      msg("Happy to help! Here's a rough pricing guide — fully transparent, no hidden fees 😊\n\n💰 Diagnostic & Repair appointment: starts from $120 CAD + HST\n🔧 Belt adjustment: ~$150\n⚙️ Motor replacement: from $500\n🏢 Commercial plans: $199–$499/mo\n\n✅ Every repair includes a 30-day parts & labour warranty.", 'bot');
       btns([
         { icon: '📋', label: 'Fill quick booking form (right here!)', cls: 'primary', cb: flowBookingForm },
         { icon: '🌐', label: 'Go to full quote page', url: 'https://www.canadianfitnessrepair.com/get-quote.html' },
