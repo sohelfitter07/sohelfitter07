@@ -307,7 +307,7 @@
 
 //   function flowQuote() {
 //     typing(700, function () {
-//       msg("Happy to help! Here's a rough pricing guide — fully transparent, no hidden fees 😊\n\n💰 Diagnostic & Repair appointment: starts from $120 CAD + HST\n🔧 Belt adjustment: ~$150\n⚙️ Motor replacement: from $500\n🏢 Commercial plans: $199–$499/mo\n\n✅ Every repair includes a 30-day parts & labour warranty.", 'bot');
+//       msg("Happy to help! Here's a rough pricing guide — fully transparent, no hidden fees 😊\n\n💰 Diagnostic & Repair appointment: starts from $120 CAD + HST\n🔧 Belt adjustment: ~$150\n⚙️ Motor replacement: from $500\n🏢 Commercial plans: $199–$499/mo\n\n✅ Final price depends on the location of the equipment, the type of equipment, and the issue described. Not credited toward future appointments.\n\n✅ Warranty covers replacement parts only: 30 days for walking belts and rollers, 4 weeks for electronic components. No labour warranty. No warranty if no parts are replaced.", 'bot');
 //       btns([
 //         { icon: '📋', label: 'Fill quick booking form (right here!)', cls: 'primary', cb: flowBookingForm },
 //         { icon: '🌐', label: 'Go to full quote page', url: 'https://www.canadianfitnessrepair.com/get-quote.html' },
@@ -461,8 +461,8 @@
 //       else if (l.match(/bike|peloton|spin/)) { msg("Exercise bike acting up? We fix all brands including Peloton 🚴", 'bot'); setTimeout(flowBookingForm, 500); }
 //       else if (l.match(/rower|rowing/)) { msg("Rowing machine on the fritz? We're on it 🚣", 'bot'); setTimeout(flowBookingForm, 500); }
 //       else if (l.match(/walk.*pad|walking pad/)) { msg("Walking pad repair — we handle those too! 🚶", 'bot'); setTimeout(flowBookingForm, 500); }
-//       else if (l.match(/cable|strength|weight/)) { msg("Strength equipment giving you grief? Our techs fix cables, pulleys, weight stacks 💪", 'bot'); setTimeout(flowBookingForm, 500); }
-//       else if (l.match(/warrant|guarantee/)) { msg("Every repair comes with a 30-day parts & labour warranty. If anything acts up again within that window, we come back — no charge. 🛡️", 'bot'); setTimeout(function () { btns([{ icon: '🔧', label: 'Book a repair', cls: 'primary', cb: flowBookingForm }, { icon: '🏠', label: 'Back to menu', cls: 'back', cb: flowStart }]); }, 400); }
+//       else if (l.match(/cable|strength|weight/)) { msg("Strength equipment giving you grief? Sam fixes cables, pulleys, weight stacks 💪", 'bot'); setTimeout(flowBookingForm, 500); }
+//       else if (l.match(/warrant|guarantee/)) { msg("Warranty covers replacement parts only: 30 days for walking belts and rollers, 4 weeks for electronic components. No labour warranty. No warranty if no parts are replaced. 🛡️", 'bot'); setTimeout(function () { btns([{ icon: '🔧', label: 'Book a repair', cls: 'primary', cb: flowBookingForm }, { icon: '🏠', label: 'Back to menu', cls: 'back', cb: flowStart }]); }, 400); }
 //       else if (l.match(/pay|cash|e.?transfer|credit/)) { msg("We accept:\n💵 Cash\n📱 E-Transfer\n💳 Credit Card\n\nYou only pay once the job's done and you're happy! 😊", 'bot'); setTimeout(function () { btns([{ icon: '🔧', label: 'Book a repair', cls: 'primary', cb: flowBookingForm }, { icon: '🏠', label: 'Back to menu', cls: 'back', cb: flowStart }]); }, 400); }
 //       else if (l.match(/remov|dispos|get rid|recycle/)) { msg("We do equipment removal too! 🗑️ We remove treadmills, ellipticals, full gym setups and recycle over 90% responsibly.", 'bot'); setTimeout(function () { btns([{ icon: '📋', label: 'Book a removal', cls: 'primary', cb: flowBookingForm }, { icon: '📞', label: 'Call us', url: 'tel:2899257239' }, { icon: '🏠', label: 'Back to menu', cls: 'back', cb: flowStart }]); }, 400); }
 //       else if (l.match(/hi|hello|hey|howdy/)) { msg(userName ? 'Hey ' + fn(userName) + '! 👋 How can I help?' : 'Hey! 👋 Great to have you here.', 'bot'); setTimeout(function () { chips(['🔧 Book a repair', '💬 Get a quote', '🛠 Our services', '🙋 Talk to a person']); }, 400); }
@@ -1126,7 +1126,7 @@ Keep responses under 150 words. If the person wants to book, pricing info, or ta
     
     if (lower.match(/price|cost|quote|how much/)) {
       return {
-        text: "Our Diagnostic & Repair appointment fee starts from $120 CAD + HST. Final price depends on the location of the equipment, the type of equipment, and the issue described. Not credited toward future appointments.\n\n✅ Travel to your location\n✅ Full diagnostic inspection\n✅ Repair attempt during the same visit (if no parts needed)\n\nIf parts are required, we'll provide a quote before proceeding.\n\nWould you like to book an appointment?",
+        text: "Our Diagnostic & Repair appointment fee starts from $120 CAD + HST. Final price depends on the location of the equipment, the type of equipment, and the issue described. Not credited toward future appointments. Warranty covers replacement parts only: 30 days for walking belts and rollers, 4 weeks for electronic components. No labour warranty. No warranty if no parts are replaced.\n\n✅ Travel to your location\n✅ Full diagnostic inspection\n✅ Repair attempt during the same visit (if no parts needed)\n\nIf parts are required, we'll provide a quote before proceeding.\n\nWould you like to book an appointment?",
         source: 'rules',
         action: 'show_booking_chips'
       };
@@ -1134,7 +1134,7 @@ Keep responses under 150 words. If the person wants to book, pricing info, or ta
     
     if (lower.match(/treadmill/)) {
       return {
-        text: "Treadmill troubles? We handle all common issues:\n\n🔧 Error codes (E1, E2, etc.)\n🔧 Belt problems\n🔧 Console issues\n🔧 Strange noises\n\nDiagnostic & Repair appointment fee starts from $120 CAD + HST (travel + diagnosis + repair attempt). Final price depends on the location of the equipment, the type of equipment, and the issue described. Not credited toward future appointments.\n\nShall I get your booking details?",
+        text: "Treadmill troubles? We handle all common issues:\n\n🔧 Error codes (E1, E2, etc.)\n🔧 Belt problems\n🔧 Console issues\n🔧 Strange noises\n\nDiagnostic & Repair appointment fee starts from $120 CAD + HST (travel + diagnosis + repair attempt). Final price depends on the location of the equipment, the type of equipment, and the issue described. Not credited toward future appointments. Warranty covers replacement parts only; no labour warranty and no warranty if no parts are replaced.\n\nShall I get your booking details?",
         source: 'rules',
         action: 'suggest_booking'
       };
@@ -1290,7 +1290,7 @@ Keep responses under 150 words. If the person wants to book, pricing info, or ta
 
   function flowQuote() {
     typing(700, function () {
-      msg("Happy to help! Here's a rough pricing guide — fully transparent, no hidden fees 😊\n\n💰 Diagnostic & Repair appointment: starts from $120 CAD + HST\n🔧 Belt adjustment: ~$150\n⚙️ Motor replacement: from $500\n🏢 Commercial plans: $199–$499/mo\n\n✅ Every repair includes a 30-day parts & labour warranty.", 'bot');
+      msg("Happy to help! Here's a rough pricing guide — fully transparent, no hidden fees 😊\n\n💰 Diagnostic & Repair appointment: starts from $120 CAD + HST\n🔧 Belt adjustment: ~$150\n⚙️ Motor replacement: from $500\n🏢 Commercial plans: $199–$499/mo\n\n✅ Final price depends on the location of the equipment, the type of equipment, and the issue described. Not credited toward future appointments.\n\n✅ Warranty covers replacement parts only: 30 days for walking belts and rollers, 4 weeks for electronic components. No labour warranty. No warranty if no parts are replaced.", 'bot');
       btns([
         { icon: '📋', label: 'Fill quick booking form (right here!)', cls: 'primary', cb: flowBookingForm },
         { icon: '🌐', label: 'Go to full quote page', url: 'https://www.canadianfitnessrepair.com/get-quote.html' },
